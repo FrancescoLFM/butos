@@ -25,3 +25,11 @@ build/
 !/tests/kernel/bin/
 /tests/kernel/bin/*
 !/tests/kernel/bin/*.c
+/tests/libc/*
+!/tests/libc/*.c
+!/tests/libc/*.h
+!/tests/libc/makefile
+!/tests/libc/data/
+/tests/libc/bin/*
+!/tests/libc/bin/*.c
+/userland/example/example

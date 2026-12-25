@@ -1,0 +1,5 @@
+first line
+second line with some words
+third: 12 34.5 xyz
+
+last line after an empty one

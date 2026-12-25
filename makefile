@@ -26,7 +26,7 @@ DBGSYM  = src/butos
 DBGSCR  = scripts/butos.gdb
 
 # programs/ is not built anymore: its programs are being ported to the libc (userland/)
-INITPROG = userland/init
+USERDIR = userland
 TESTDIR = tests
 
 # Staging tree copied as-is on the FAT32 partition (every component installs here)
@@ -61,8 +61,8 @@ fat:
 	$(call color_text,91,"[MAKE] Preparazione del sysroot")
 	rm -rf $(SYSROOT)
 	for d in $(SYSDIRS); do mkdir -p $(SYSROOT)/$$d; done
-	$(call color_text,91,"[MAKE] Compilazione di init")
-	$(MAKE) -C $(INITPROG) install DESTDIR=$(CURDIR)/$(SYSROOT)
+	$(call color_text,91,"[MAKE] Compilazione di libc e programmi")
+	$(MAKE) -C $(USERDIR) install DESTDIR=$(CURDIR)/$(SYSROOT)
 	if [ -d rootfs ]; then cp -R rootfs/. $(SYSROOT)/; fi
 	$(call color_text,91,"[MAKE] Copia del sysroot nella partizione")
 	mcopy -s -o -i $(PART) $(SYSROOT)/* ::/
@@ -98,7 +98,7 @@ clean:
 	$(call color_text,91,"[MAKE] Rimozione del disco generato")
 	rm -f $(TARGET) $(BINFILE) $(PART) qemu/test.img
 	rm -rf build
-	$(MAKE) -C $(INITPROG) clean
+	$(MAKE) -C $(USERDIR) clean
 	$(MAKE) -C $(TESTDIR) clean
 
 # Boots a copy of the image headless with tests/ installed and /etc/rc

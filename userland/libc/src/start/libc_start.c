@@ -1,0 +1,74 @@
+#include <stdlib.h>
+#include <string.h>
+#include "../internal/libc.h"
+
+char **environ;
+char *__progname = "";
+char *program_invocation_name = "";
+char *program_invocation_short_name = "";
+size_t __libc_pagesize = 4096;
+
+typedef void (*__fn_t)(void);
+
+/* Provided by the linker script (or by tcc's linker); weak so a missing array is empty */
+extern __fn_t __preinit_array_start[] __attribute__((weak, visibility("hidden")));
+extern __fn_t __preinit_array_end[] __attribute__((weak, visibility("hidden")));
+extern __fn_t __init_array_start[] __attribute__((weak, visibility("hidden")));
+extern __fn_t __init_array_end[] __attribute__((weak, visibility("hidden")));
+extern __fn_t __fini_array_start[] __attribute__((weak, visibility("hidden")));
+extern __fn_t __fini_array_end[] __attribute__((weak, visibility("hidden")));
+extern void _init(void) __attribute__((weak));
+extern void _fini(void) __attribute__((weak));
+
+#define AT_NULL     0
+#define AT_PAGESZ   6
+
+void __libc_fini(void);
+void __libc_start(int (*main)(int, char **, char **), long *sp);
+
+void __libc_fini(void)
+{
+    __fn_t *f;
+
+    if (__fini_array_start && __fini_array_end)
+        for (f = __fini_array_end; f > __fini_array_start; )
+            (*--f)();
+    if (_fini)
+        _fini();
+}
+
+void __libc_start(int (*main)(int, char **, char **), long *sp)
+{
+    int argc = (int) sp[0];
+    char **argv = (char **) (sp + 1);
+    char **envp = argv + argc + 1;
+    char **p;
+    unsigned long *aux;
+    __fn_t *f;
+
+    environ = envp;
+    for (p = envp; *p; p++)
+        ;
+    for (aux = (unsigned long *) (p + 1); aux[0] != AT_NULL; aux += 2)
+        if (aux[0] == AT_PAGESZ && aux[1])
+            __libc_pagesize = aux[1];
+
+    if (argc > 0 && argv[0]) {
+        char *slash = strrchr(argv[0], '/');
+        program_invocation_name = argv[0];
+        __progname = program_invocation_short_name = slash ? slash + 1 : argv[0];
+    }
+
+    if (__preinit_array_start && __preinit_array_end)
+        for (f = __preinit_array_start; f < __preinit_array_end; f++)
+            (*f)();
+    if (_init)
+        _init();
+    if (__init_array_start && __init_array_end)
+        for (f = __init_array_start; f < __init_array_end; f++)
+            (*f)();
+
+    exit(main(argc, argv, envp));
+}
+
+int errno;
