@@ -2,24 +2,21 @@
 #define CONSOLE_H
 
 #include <include/def.h>
-#include <fs/file.h>
 
 /*
- * System console: output on VGA text mode mirrored to COM1, input from the
- * PS/2 keyboard and COM1 through a minimal line discipline (canonical mode
- * with echo and erase, Ctrl+D end of file, Ctrl+C/Ctrl+\/Ctrl+Z signals to
- * the foreground process group, raw mode when ICANON is cleared). Readers
- * sleep until input arrives. /dev/console and /dev/tty open it.
+ * System console glue: the tty_console terminal (drivers/tty.c) writes to
+ * the VGA terminal emulator (drivers/vt.c) and mirrors to COM1; tty_serial
+ * writes to COM1 only. Keyboard bytes go to tty_console; COM1 bytes go to
+ * tty_serial while /dev/ttyS0 is open, to tty_console otherwise.
  */
 
-#define CONSOLE_INPUT_MAX   1024
-
+/* Sets up both terminals and clears the screen */
 void console_init(void);
-/* Kernel output (printk): one character on VGA and serial */
+/* Kernel output (printk): one character with a VGA attribute, on screen and COM1 */
 void console_putc(uint8_t color, char c);
-/* Input byte from a driver interrupt (keyboard, serial) */
+/* Input byte from the keyboard interrupt */
 void console_input(char c);
-/* Opens the console as a struct file */
-int console_open(int flags, const char *path, struct file **out);
+/* Input byte from the COM1 interrupt */
+void console_serial_input(char c);
 
 #endif

@@ -70,6 +70,7 @@ long sys_pipe(int *fds);
 long sys_ioctl(int fd, unsigned long request, unsigned long arg);
 long sys_getdents(int fd, void *buf, size_t size);
 long sys_stat(const char *path, void *st);
+long sys_lstat(const char *path, void *st);
 long sys_fstat(int fd, void *st);
 long sys_access(const char *path, int mode);
 long sys_unlink(const char *path);
@@ -90,6 +91,12 @@ long sys_utime(const char *path, const void *times);
 long sys_chown(const char *path, unsigned int uid, unsigned int gid);
 long sys_readlink(const char *path, char *buf, size_t size);
 long sys_link(const char *from, const char *to);
+long sys_symlink(const char *target, const char *path);
+long sys_statvfs(const char *path, void *buf);
+long sys_fstatvfs(int fd, void *buf);
+long sys_mount(const char *source, const char *target, const char *fstype, unsigned long flags,
+               const void *data);
+long sys_umount(const char *target);
 
 /* Miscellaneous (sys_misc.c) */
 long sys_uname(void *buf);

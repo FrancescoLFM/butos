@@ -86,6 +86,8 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(status, 0);
 
     CHECK(write_file("/tmp/script.sh", "#!" ARGCHK " shebang\n", strlen("#!" ARGCHK " shebang\n")) > 0);
+    /* Scripts need the execute permission (tmpfs keeps the mode of the creation) */
+    CHECK_EQ(sc2(chmod, "/tmp/script.sh", 0755), 0);
     status = wait_for(spawn(exec_script, NULL));
     CHECK(WIFEXITED(status));
     CHECK_EQ(WEXITSTATUS(status), 43);
@@ -101,6 +103,9 @@ int main(int argc, char **argv, char **envp)
         CHECK_EQ(sc3(execve, "/nonexist", av, environ), -ENOENT);
         CHECK_EQ(sc3(execve, "/test", av, environ), -EACCES);
         CHECK(write_file("/tmp/notelf", "hello world, not an ELF\n", 24) == 24);
+        /* Without execute permission it's EACCES, with it the format is wrong */
+        CHECK_EQ(sc3(execve, "/tmp/notelf", av, environ), -EACCES);
+        CHECK_EQ(sc2(chmod, "/tmp/notelf", 0755), 0);
         CHECK_EQ(sc3(execve, "/tmp/notelf", av, environ), -ENOEXEC);
         CHECK_EQ(sc1(unlink, "/tmp/notelf"), 0);
         CHECK_EQ(sc3(execve, (char *) 16, av, environ), -EFAULT);

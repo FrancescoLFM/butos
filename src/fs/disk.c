@@ -2,7 +2,9 @@
 #include <mm/kheap.h>
 #include <drivers/ata.h>
 #include <drivers/pci.h>
-#include <fs/fat.h>
+
+#define BYTES_TO_LONG(B, OFF) ((uint32_t) (B)[OFF] | ((uint32_t) (B)[(OFF) + 1] << 8) | \
+                               ((uint32_t) (B)[(OFF) + 2] << 16) | ((uint32_t) (B)[(OFF) + 3] << 24))
 
 disk_status disk_read(struct disk *disk, uint8_t n, uint32_t lba, uint8_t *buff) {
     switch (disk->type) {

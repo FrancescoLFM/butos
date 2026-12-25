@@ -11,6 +11,7 @@
 #include <butos/stat.h>
 #include <butos/wait.h>
 #include <butos/errno.h>
+#include <butos/ioctl.h>
 
 #define NULL ((void *) 0)
 
@@ -57,6 +58,8 @@ static int run(const char *path, char *const argv[])
     if (pid == 0) {
         /* A new session, so job control signals of the console reach it */
         __syscall0(SYS_setsid);
+        /* ...with the console as its controlling terminal (init itself never has one) */
+        __syscall3(SYS_ioctl, 0, TIOCSCTTY, 1);
         __syscall3(SYS_execve, (long) path, (long) argv, (long) environ);
         say("init: can't execute ");
         say(path);

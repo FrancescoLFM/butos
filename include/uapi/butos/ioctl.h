@@ -6,14 +6,21 @@
 #define TCSETS          0x5402
 #define TCSETSW         0x5403
 #define TCSETSF         0x5404
+#define TCSBRK          0x5409  /* int: send a break (no-op) */
+#define TCXONC          0x540A  /* int: flow control (no-op) */
 #define TCFLSH          0x540B  /* int queue */
 #define TIOCSCTTY       0x540E
 #define TIOCGPGRP       0x540F  /* pid_t * */
 #define TIOCSPGRP       0x5410  /* const pid_t * */
+#define TIOCOUTQ        0x5411  /* int *: bytes not sent yet (always 0) */
 #define TIOCGWINSZ      0x5413  /* struct winsize * */
 #define TIOCSWINSZ      0x5414
 #define FIONREAD        0x541B  /* int *: bytes ready to read */
 #define TIOCNOTTY       0x5422
+#define FIONBIO         0x5421  /* const int *: nonzero sets O_NONBLOCK */
+#define TIOCGSID        0x5429  /* pid_t *: session of the terminal */
+#define FIONCLEX        0x5450
+#define FIOCLEX         0x5451
 
 /* Butos console requests */
 #define KDSETKEYMAP     0x4B80  /* const char *name ("it", "us") */

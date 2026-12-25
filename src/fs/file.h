@@ -10,8 +10,9 @@
  *
  * A struct file is shared by every descriptor dup'ed from it (dup, dup2,
  * fcntl F_DUPFD, fork) and holds the offset and status flags. What it refers
- * to is behind file_ops: FAT32 files and directories, the console, pipes,
- * /dev/null, procfs snapshots. Ops receive and fill kernel buffers only; the
+ * to is behind file_ops: files and directories of a filesystem (the generic
+ * vnode ops of fs/vfs.c), ttys and other devices (devfs replaces the ops when
+ * it opens them), pipes. Ops receive and fill kernel buffers only; the
  * system call layer copies from/to user memory.
  */
 
@@ -39,6 +40,8 @@ struct file_ops {
     void (*close)(struct file *f);
 };
 
+struct vnode;
+
 struct file {
     int refcount;
     int flags;              /* O_ACCMODE | O_APPEND | O_NONBLOCK ... */
@@ -46,7 +49,8 @@ struct file {
     mode_t mode;            /* S_IFMT type and permission bits */
     const struct file_ops *ops;
     void *priv;
-    char *path;             /* absolute path it was opened with, NULL if none */
+    char *path;             /* path it was opened with, NULL if none */
+    struct vnode *vnode;    /* file of a filesystem (referenced), NULL for pipes */
 };
 
 struct fdtable {

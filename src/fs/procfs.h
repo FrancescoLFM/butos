@@ -1,20 +1,19 @@
 #ifndef PROCFS_H
 #define PROCFS_H
 
-#include <fs/file.h>
-
 /*
- * /proc, generated from the process table (interim, until the VFS):
- *   /proc/self              the calling process (same as /proc/<its pid>)
- *   /proc/<pid>/status      process table entry as text
- *   /proc/<pid>/cmdline     arguments, each one NUL-terminated
- *   /proc/meminfo, /proc/uptime
- * Files are read-only snapshots taken on open.
+ * procfs, mounted on /proc (procfs_fs_type in fs/vfs.h), generated from the
+ * process table and kernel state:
+ *   /proc/self                  symbolic link to the caller's <pid>
+ *   /proc/<pid>/status          "Key:\tvalue" lines
+ *   /proc/<pid>/stat            one line, the Linux field order
+ *   /proc/<pid>/cmdline         arguments, each one NUL-terminated
+ *   /proc/<pid>/cwd             link to the working directory
+ *   /proc/<pid>/fd/<n>          link to what descriptor n refers to: opening
+ *                               it reopens that file (or shares the pipe)
+ *   /proc/meminfo uptime loadavg mounts partitions cpuinfo version filesystems
+ * Text files are snapshots taken when they are opened; everything is
+ * read-only.
  */
-
-#define PROCFS_ROOT         "/proc"
-
-int procfs_open(const char *path, int flags, struct file **out);
-int procfs_stat(const char *path, struct stat *st);
 
 #endif

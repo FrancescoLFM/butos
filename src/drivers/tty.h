@@ -1,0 +1,72 @@
+#ifndef DRIVERS_TTY_H
+#define DRIVERS_TTY_H
+
+#include <include/def.h>
+#include <fs/file.h>
+#include <proc/proc.h>
+#include <butos/termios.h>
+
+/*
+ * Terminals and their termios line discipline.
+ *
+ * Input (from interrupt handlers) goes through tty_input: input flags
+ * (ISTRIP, INLCR, IGNCR, ICRNL, IXON), signal characters (ISIG: VINTR,
+ * VQUIT, VSUSP to the foreground process group), canonical editing
+ * (ICANON: VERASE, VWERASE, VKILL, VEOF, VEOL, VLNEXT) with echo (ECHO,
+ * ECHOE, ECHOK, ECHONL, ECHOCTL); read() then follows ICANON or
+ * VMIN/VTIME. Output goes through OPOST/ONLCR/OCRNL.
+ *
+ * Job control: a session leader without a controlling terminal acquires
+ * the tty it opens (unless O_NOCTTY; never init, pid 1) or one it calls
+ * TIOCSCTTY on. Reading from the controlling terminal in a background
+ * process group raises SIGTTIN (-EIO if it is ignored or blocked), writing
+ * with TOSTOP set and changing the settings raise SIGTTOU. When the session
+ * leader exits the foreground group gets SIGHUP and the terminal is free
+ * again.
+ *
+ * Instances: tty_console (/dev/console: VGA through the VT100 emulator and
+ * COM1, input from the PS/2 keyboard and from COM1 while /dev/ttyS0 is
+ * closed) and tty_serial (/dev/ttyS0: COM1 only).
+ */
+
+#define TTY_BUF     4096
+
+struct tty {
+    const char *name;
+    /* Writes processed output to the device (interrupts off) */
+    void (*output)(struct tty *t, const char *buf, size_t n);
+    struct termios tios;
+    struct winsize ws;
+    pid_t pgrp;                 /* foreground process group, 0 if none */
+    pid_t sid;                  /* session it controls, 0 if none */
+    /* Input ready for read(): canonical mode only has whole lines here */
+    uint16_t rbuf[TTY_BUF];
+    size_t rhead, rcount;
+    /* Line being edited (canonical mode) */
+    char line[TTY_BUF];
+    size_t line_len;
+    int lnext;                  /* the next character is taken literally */
+    int column;                 /* output column, for erasing tabs */
+    int line_column;            /* column where the line being edited starts */
+    int opens;
+    struct wait_queue read_wait;
+};
+
+extern struct tty tty_console;
+extern struct tty tty_serial;
+
+/* Default settings (cooked mode, echo, signals) and window size */
+void tty_init(struct tty *t, const char *name, void (*output)(struct tty *, const char *, size_t),
+              int rows, int cols);
+/* One received byte (called with interrupts disabled) */
+void tty_input(struct tty *t, char c);
+/* Kernel output through the tty's output processing (interrupts off) */
+void tty_kwrite(struct tty *t, const char *buf, size_t n);
+/* devfs open hook: sets the file ops, may make it the controlling terminal */
+int tty_open(struct tty *t, struct file *f);
+/* /dev/tty: the controlling terminal of the caller, -ENXIO if none */
+int tty_open_ctty(struct file *f);
+/* The session leader sid exited: hang up its terminal */
+void tty_session_exit(struct tty *t, pid_t sid);
+
+#endif
