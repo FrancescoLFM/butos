@@ -1,0 +1,3 @@
+TinyCC vendored from https://repo.or.cz/tinycc.git (branch mob)
+commit b7f9029d4683bb6081de7052bc5dbac2eb14c0bd (2026-12-24)
+win32/ and .git removed. License: LGPL-2.1 (see src/COPYING, src/RELICENSING).
