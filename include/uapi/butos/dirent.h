@@ -12,6 +12,7 @@
 #define DT_BLK      6
 #define DT_REG      8
 #define DT_LNK      10
+#define DT_SOCK     12
 
 /*
  * Record filled by SYS_getdents: records are packed one after the other,

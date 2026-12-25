@@ -148,6 +148,7 @@ unsigned char mode_to_dtype(mode_t mode)
     case S_IFCHR:   return DT_CHR;
     case S_IFBLK:   return DT_BLK;
     case S_IFIFO:   return DT_FIFO;
+    case S_IFSOCK:  return DT_SOCK;
     default:        return DT_UNKNOWN;
     }
 }
@@ -489,6 +490,8 @@ int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
     vp = nd.vp;
     if (S_ISLNK(vp->mode))
         err = -ELOOP;
+    else if (S_ISSOCK(vp->mode))
+        err = -ENXIO;
     else if ((flags & O_DIRECTORY) && !S_ISDIR(vp->mode))
         err = -ENOTDIR;
     else if (S_ISDIR(vp->mode) && (acc != O_RDONLY || (flags & (O_TRUNC | O_CREAT))))
@@ -598,6 +601,44 @@ int vfs_mkdir(const char *path, mode_t mode)
         err = -ENOENT;
     else
         err = nd.dir->ops->mkdir(nd.dir, nd.last, mode & 07777);
+    nd_release(&nd);
+
+    return err;
+}
+
+int vfs_create_socket(const char *path, mode_t mode, struct vnode **out)
+{
+    struct nameidata nd;
+    int err = lookup_parent(path, &nd);
+
+    if (err)
+        return err;
+    if (nd.vp != NULL)
+        err = -EEXIST;
+    else if (rdonly(nd.dir))
+        err = -EROFS;
+    else if (nd.dir->ops->mksock == NULL)
+        err = -EPERM;
+    else if (nd.trailing_slash || nd.dir->unlinked)
+        err = -ENOENT;
+    else
+        err = nd.dir->ops->mksock(nd.dir, nd.last, mode & 07777, out);
+    nd_release(&nd);
+
+    return err;
+}
+
+int vfs_lookup_socket(const char *path, struct vnode **out)
+{
+    struct nameidata nd;
+    int err = namei(path, NI_FOLLOW, &nd);
+
+    if (err)
+        return err;
+    if (nd.vp == NULL || !S_ISSOCK(nd.vp->mode))
+        err = -ECONNREFUSED;
+    else
+        *out = vnode_get(nd.vp);
     nd_release(&nd);
 
     return err;

@@ -92,6 +92,21 @@ static const syscall_fn syscall_table[SYS_MAX] = {
     SC(SYS_pread, sys_pread),
     SC(SYS_pwrite, sys_pwrite),
     SC(SYS_meminfo, sys_meminfo),
+    SC(SYS_socket, sys_socket),
+    SC(SYS_socketpair, sys_socketpair),
+    SC(SYS_bind, sys_bind),
+    SC(SYS_connect, sys_connect),
+    SC(SYS_listen, sys_listen),
+    SC(SYS_accept, sys_accept),
+    SC(SYS_getsockname, sys_getsockname),
+    SC(SYS_getpeername, sys_getpeername),
+    SC(SYS_sendto, sys_sendto),
+    SC(SYS_recvfrom, sys_recvfrom),
+    SC(SYS_sendmsg, sys_sendmsg),
+    SC(SYS_recvmsg, sys_recvmsg),
+    SC(SYS_shutdown, sys_shutdown),
+    SC(SYS_setsockopt, sys_setsockopt),
+    SC(SYS_getsockopt, sys_getsockopt),
 };
 
 void syscall_dispatch(struct trapframe *tf)

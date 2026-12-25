@@ -231,6 +231,12 @@ static long do_iov(int fd, const void *uiov, int count, int write)
         kfree(iov);
         return -EFAULT;
     }
+    /* A datagram must not be split among the buffers */
+    if (S_ISSOCK(f->mode)) {
+        total = write ? sock_writev(f, iov, count) : sock_readv(f, iov, count);
+        kfree(iov);
+        return total;
+    }
     for (int i = 0; i < count; i++) {
         ssize_t r;
 

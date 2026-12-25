@@ -94,6 +94,21 @@
 #define SYS_pread           81   /* (fd, buf, count, offset) */
 #define SYS_pwrite          82
 #define SYS_meminfo         83   /* (struct butos_meminfo *) */
+#define SYS_socket          84   /* (domain, type | SOCK_*, protocol) */
+#define SYS_socketpair      85   /* (domain, type | SOCK_*, protocol, int fds[2]) */
+#define SYS_bind            86   /* (fd, const struct sockaddr *, len) */
+#define SYS_connect         87   /* (fd, const struct sockaddr *, len) */
+#define SYS_listen          88   /* (fd, backlog) */
+#define SYS_accept          89   /* (fd, struct sockaddr *, socklen_t *, SOCK_* flags) */
+#define SYS_getsockname     90   /* (fd, struct sockaddr *, socklen_t *) */
+#define SYS_getpeername     91
+#define SYS_sendto          92   /* (fd, buf, len, flags, const struct sockaddr *, addrlen) */
+#define SYS_recvfrom        93   /* (fd, buf, len, flags, struct sockaddr *, socklen_t *) */
+#define SYS_sendmsg         94   /* (fd, const struct msghdr *, flags) */
+#define SYS_recvmsg         95   /* (fd, struct msghdr *, flags) */
+#define SYS_shutdown        96   /* (fd, how) */
+#define SYS_setsockopt      97   /* (fd, level, name, val, len) */
+#define SYS_getsockopt      98   /* (fd, level, name, val, socklen_t *) */
 
 #define SYS_MAX             128
 

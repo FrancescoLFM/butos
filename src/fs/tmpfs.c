@@ -229,6 +229,14 @@ static int tmpfs_mkdir(struct vnode *dvp, const char *name, mode_t mode)
     return add_node(dvp, name, S_IFDIR | (mode & 07777), &n);
 }
 
+static int tmpfs_mksock(struct vnode *dvp, const char *name, mode_t mode, struct vnode **out)
+{
+    struct tmpfs_node *n;
+    int err = add_node(dvp, name, S_IFSOCK | (mode & 07777), &n);
+
+    return err ? err : node_vnode(dvp->mnt, n, out);
+}
+
 static int tmpfs_symlink(struct vnode *dvp, const char *name, const char *target)
 {
     struct tmpfs_node *n;
@@ -494,6 +502,7 @@ static const struct vnode_ops tmpfs_vnode_ops = {
     .lookup = tmpfs_lookup,
     .create = tmpfs_create,
     .mkdir = tmpfs_mkdir,
+    .mksock = tmpfs_mksock,
     .unlink = tmpfs_unlink,
     .rmdir = tmpfs_rmdir,
     .rename = tmpfs_rename,

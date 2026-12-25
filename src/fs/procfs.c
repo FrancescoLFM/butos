@@ -302,7 +302,8 @@ static int procfs_readlink(struct vnode *vp, char *buf, size_t size)
             strncpy(tmp, f->path, PATH_MAX - 1);
             tmp[PATH_MAX - 1] = '\0';
         } else {
-            ksnprintf(tmp, PATH_MAX, "%s:[%u]", S_ISFIFO(f->mode) ? "pipe" : "anon_inode",
+            ksnprintf(tmp, PATH_MAX, "%s:[%u]", S_ISFIFO(f->mode) ? "pipe" :
+                                                S_ISSOCK(f->mode) ? "socket" : "anon_inode",
                       (unsigned) ((uintptr_t) f >> 4));
         }
         break;

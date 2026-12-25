@@ -98,6 +98,28 @@ long sys_mount(const char *source, const char *target, const char *fstype, unsig
                const void *data);
 long sys_umount(const char *target);
 
+/* Sockets (sys_net.c), addresses are struct sockaddr */
+long sys_socket(int domain, int type, int protocol);
+long sys_socketpair(int domain, int type, int protocol, int *fds);
+long sys_bind(int fd, const void *addr, size_t len);
+long sys_connect(int fd, const void *addr, size_t len);
+long sys_listen(int fd, int backlog);
+long sys_accept(int fd, void *addr, unsigned int *len, int flags);
+long sys_getsockname(int fd, void *addr, unsigned int *len);
+long sys_getpeername(int fd, void *addr, unsigned int *len);
+long sys_sendto(int fd, const void *buf, size_t n, int flags, const void *addr, size_t len);
+long sys_recvfrom(int fd, void *buf, size_t n, int flags, void *addr, unsigned int *len);
+long sys_sendmsg(int fd, const void *msg, int flags);
+long sys_recvmsg(int fd, void *msg, int flags);
+long sys_shutdown(int fd, int how);
+long sys_setsockopt(int fd, int level, int name, const void *val, size_t len);
+long sys_getsockopt(int fd, int level, int name, void *val, unsigned int *len);
+/* readv/writev on a socket: one message, iov is already in kernel memory */
+struct file;
+struct iovec;
+long sock_readv(struct file *f, const struct iovec *iov, int count);
+long sock_writev(struct file *f, const struct iovec *iov, int count);
+
 /* Miscellaneous (sys_misc.c) */
 long sys_uname(void *buf);
 long sys_sethostname(const char *name, size_t len);

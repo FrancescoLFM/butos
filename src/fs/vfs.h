@@ -50,6 +50,8 @@ struct vnode_ops {
     int (*lookup)(struct vnode *dir, const char *name, struct vnode **out);
     int (*create)(struct vnode *dir, const char *name, mode_t mode, struct vnode **out);
     int (*mkdir)(struct vnode *dir, const char *name, mode_t mode);
+    /* New AF_UNIX socket file, *out gets a new reference */
+    int (*mksock)(struct vnode *dir, const char *name, mode_t mode, struct vnode **out);
     /* vp is the vnode of name, already looked up by the caller */
     int (*unlink)(struct vnode *dir, const char *name, struct vnode *vp);
     int (*rmdir)(struct vnode *dir, const char *name, struct vnode *vp);
@@ -166,6 +168,10 @@ int vfs_symlink(const char *target, const char *path);
 int vfs_readlink(const char *path, char *buf, size_t size);
 int vfs_setattr(const char *path, const struct vattr *va);
 int vfs_chdir(const char *path);
+/* AF_UNIX names: creates a socket file (-EEXIST if the path exists), finds an existing one
+   (-ECONNREFUSED if it isn't a socket); *out gets a new reference */
+int vfs_create_socket(const char *path, mode_t mode, struct vnode **out);
+int vfs_lookup_socket(const char *path, struct vnode **out);
 int vfs_fchdir(struct file *f);
 /* Absolute path of the working directory into buf: its length with the NUL */
 int vfs_getcwd(char *buf, size_t size);

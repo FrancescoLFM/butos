@@ -1,0 +1,99 @@
+#ifndef _BUTOS_SOCKET_H
+#define _BUTOS_SOCKET_H
+
+#include <butos/types.h>
+#include <butos/poll.h>         /* struct iovec */
+
+/* Sockets: constants and structures, same values as Linux i386 */
+
+typedef unsigned short      __b_sa_family_t;
+typedef unsigned int        __b_socklen_t;
+
+/* Address families */
+#define AF_UNSPEC       0
+#define AF_UNIX         1
+#define AF_LOCAL        AF_UNIX
+#define AF_INET         2
+#define AF_INET6        10      /* not implemented */
+
+/* Types; the flags may be or'ed to the type in socket, socketpair, accept4 */
+#define SOCK_STREAM     1
+#define SOCK_DGRAM      2
+#define SOCK_RAW        3
+#define SOCK_TYPE_MASK  0xF
+#define SOCK_NONBLOCK   04000
+#define SOCK_CLOEXEC    02000000
+
+#define SOMAXCONN       128
+
+/* send/recv flags */
+#define MSG_OOB         0x01    /* not implemented */
+#define MSG_PEEK        0x02
+#define MSG_DONTROUTE   0x04    /* ignored */
+#define MSG_CTRUNC      0x08
+#define MSG_TRUNC       0x20
+#define MSG_DONTWAIT    0x40
+#define MSG_EOR         0x80    /* ignored */
+#define MSG_WAITALL     0x100
+#define MSG_NOSIGNAL    0x4000
+
+/* shutdown */
+#define SHUT_RD         0
+#define SHUT_WR         1
+#define SHUT_RDWR       2
+
+/* Option levels and SOL_SOCKET options */
+#define SOL_SOCKET      1
+#define SO_DEBUG        1
+#define SO_REUSEADDR    2
+#define SO_TYPE         3
+#define SO_ERROR        4
+#define SO_DONTROUTE    5
+#define SO_BROADCAST    6
+#define SO_SNDBUF       7
+#define SO_RCVBUF       8
+#define SO_KEEPALIVE    9
+#define SO_OOBINLINE    10
+#define SO_LINGER       13
+#define SO_REUSEPORT    15
+#define SO_RCVLOWAT     18
+#define SO_SNDLOWAT     19
+#define SO_RCVTIMEO     20      /* struct timeval */
+#define SO_SNDTIMEO     21
+#define SO_BINDTODEVICE 25      /* interface name */
+#define SO_ACCEPTCONN   30
+#define SO_PROTOCOL     38
+#define SO_DOMAIN       39
+
+struct linger {
+    int l_onoff;
+    int l_linger;               /* seconds; only 0 (reset on close) is special */
+};
+
+struct sockaddr {
+    __b_sa_family_t sa_family;
+    char            sa_data[14];
+};
+
+struct sockaddr_storage {
+    __b_sa_family_t ss_family;
+    char            __ss_pad[126];
+} __attribute__((aligned(4)));
+
+/* sun_path starting with '\0': name in the abstract namespace (no file) */
+struct sockaddr_un {
+    __b_sa_family_t sun_family;
+    char            sun_path[108];
+};
+
+struct msghdr {
+    void           *msg_name;
+    __b_socklen_t   msg_namelen;
+    struct iovec   *msg_iov;
+    unsigned long   msg_iovlen;
+    void           *msg_control;    /* no control messages: recvmsg sets the length to 0 */
+    unsigned long   msg_controllen;
+    int             msg_flags;
+};
+
+#endif

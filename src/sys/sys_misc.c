@@ -126,6 +126,7 @@ long sys_poll(void *ufds, unsigned int nfds, int timeout)
 {
     struct pollfd *fds;
     uint32_t deadline = timeout > 0 ? ticks + ((uint32_t) timeout * BUTOS_HZ + 999) / 1000 : 0;
+    uint32_t flags;
     long ret;
 
     if (nfds > POLL_MAX)
@@ -138,6 +139,9 @@ long sys_poll(void *ufds, unsigned int nfds, int timeout)
         return -EFAULT;
     }
 
+    /* Interrupts stay off between the check and the sleep: devices change what
+       is being polled, and their wakeup would be lost */
+    flags = irq_save();
     for (;;) {
         int err;
 
@@ -168,6 +172,7 @@ long sys_poll(void *ufds, unsigned int nfds, int timeout)
             break;
         }
     }
+    irq_restore(flags);
     if (ret >= 0 && copy_to_user(ufds, fds, sizeof(*fds) * nfds))
         ret = -EFAULT;
     kfree(fds);
