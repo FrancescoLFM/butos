@@ -558,6 +558,10 @@ static char *read_y_part(int delim, size_t *len)
             c = next();
             if (c == 'n')
                 c = '\n';
+            else if (c == 't')
+                c = '\t';
+            else if (c == 'r')
+                c = '\r';
             else if (c != delim && c != '\\' && c != '\n')
                 perr("unknown option to `y'");
         }
@@ -1353,7 +1357,7 @@ static void run_unit(void)
                 break;
         }
         r = execute();
-        if (r != 1 && !nflag)
+        if (r == 0 && !nflag)
             out_line(out, ps.s ? ps.s : "", ps.len, ps_nl);
         flush_appends();
         if (quitting >= 0)
