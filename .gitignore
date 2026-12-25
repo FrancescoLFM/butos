@@ -34,3 +34,10 @@ build/
 !/tests/libc/bin/*.c
 /userland/example/example
 .claude/worktrees/
+/userland/sh/sh
+/userland/texted/texted
+/tests/sh/*
+!/tests/sh/*.c
+!/tests/sh/*.h
+!/tests/sh/makefile
+!/tests/sh/data/

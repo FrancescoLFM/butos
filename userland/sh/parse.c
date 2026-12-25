@@ -65,10 +65,13 @@ static void syntax_error(struct parser *p, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    cur_lineno = p->src->lineno;
     if (!p->nested || p->err != NULL)
         sh_warn("syntax error: %s", msg);
     longjmp(*p->err, 1);
 }
+
+static void unexpected(struct parser *p) __attribute__((noreturn));
 
 static void unexpected(struct parser *p)
 {
@@ -135,10 +138,15 @@ static void lex_dquote(struct parser *p, struct str *w)
             continue;
         }
         str_addc(w, c);
-        if (c == '`')
+        if (c == '`') {
             lex_bquote(p, w);
-        else if (c == '$')
-            lex_dollar(p, w);
+        } else if (c == '$') {
+            int d = pgetc(p);
+
+            pungetc(p, d);
+            if (d != '\'')     /* no $'...' inside double quotes */
+                lex_dollar(p, w);
+        }
     }
 }
 
@@ -222,6 +230,15 @@ static void lex_dollar(struct parser *p, struct str *w)
     if (c == '{') {
         str_addc(w, c);
         lex_brace(p, w);
+    } else if (c == '\'') {
+        /* $'...' (ANSI-C quoting): backslash escapes the quote */
+        str_addc(w, c);
+        while ((c = must_getc(p, "$'...'")) != '\'') {
+            str_addc(w, c);
+            if (c == '\\')
+                str_addc(w, must_getc(p, "$'...'"));
+        }
+        str_addc(w, c);
     } else if (c == '(') {
         int d = pgetc(p);
 
@@ -1023,7 +1040,7 @@ struct node *parse_command(struct parser *p)
 {
     jmp_buf jb;
     jmp_buf *saved = p->err;
-    struct node *list = NULL;
+    struct node *volatile list = NULL;
     int r;
 
     p->prompt = 1;
@@ -1082,7 +1099,7 @@ struct node *parse_cmdsubst(struct arena *a, const char *s, size_t len, size_t *
     struct parser p;
     struct source *src = source_string(s, len);
     jmp_buf jb;
-    struct node *n = NULL;
+    struct node *volatile n = NULL;
 
     parser_init(&p, src);
     arena_free(p.arena);

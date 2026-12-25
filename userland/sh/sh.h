@@ -386,6 +386,8 @@ void print_options(int reusable);
 #define EV_BG       0x04
 
 int exec_node(struct node *n, int flags);
+/* In a forked child: no job control, traps reset, signals default (bg: SIGINT/SIGQUIT ignored) */
+void subshell_enter(int bg);
 int eval_string(const char *s, int flags);
 int eval_source(struct source *src, int flags);   /* parses and runs to EOF */
 int source_file(const char *path, int must_exist);
@@ -396,6 +398,9 @@ int redir_apply(struct redir *r, int save);   /* 0 ok, -1 error (printed) */
 void redir_restore(int mark);
 void redir_forget(int mark);                  /* exec: keep the redirections */
 int fd_move_high(int fd);                     /* dup to >= 10 with FD_CLOEXEC */
+void fd_register(int *p);                     /* internal fd, moved away from redirections */
+void fd_unregister(int *p);
+void exec_unwind(void);
 
 /* Command search */
 #define CMD_NOTFOUND    0
