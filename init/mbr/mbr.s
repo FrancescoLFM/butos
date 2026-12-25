@@ -51,5 +51,5 @@ PT2:
     .word 0
     .byte 0
     .long FAT_LBA
-    .long 65312
+    .long FAT_SECTORS
 

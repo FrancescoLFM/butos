@@ -5,9 +5,10 @@ QEMU = qemu-system-x86_64
 FLAGS = -Wall -Wextra -Werror
 FLAGS += -fno-pie -m32
 FLAGS += -g
-FLAGS += -I.
+FLAGS += -I. -I../include/uapi
 
 CFLAGS = $(FLAGS)
+CFLAGS += -MMD -MP
 CFLAGS += -ffreestanding -nostdlib -fno-stack-protector -std=c99 -mgeneral-regs-only
 
 # Keyboard layout at boot (src/drivers/keymaps.h), changed at runtime by the keymap syscall
@@ -16,8 +17,9 @@ CFLAGS += -DKEYMAP_DEFAULT='"$(KEYMAP)"'
 
 LDSCRIPT = butos.ld
 
-SOURCES_C = $(wildcard *.c cpu/*.c drivers/*.c fs/*.c libs/*.c fs/fat32/*.c)
-SOURCES_ASM = $(wildcard *.s **/*.s)
+SOURCES_C = $(wildcard *.c */*.c */*/*.c)
+SOURCES_C := $(filter-out boot/%,$(SOURCES_C))
+SOURCES_ASM = $(filter-out boot/%,$(wildcard *.s */*.s */*/*.s))
 
 OBJECTS_C = $(SOURCES_C:.c=.o)
 OBJECTS_ASM = $(SOURCES_ASM:.s=.o)
@@ -51,7 +53,7 @@ $(BINARY): $(EXECUTABLE)
 
 .PHONY=clean
 clean:
-	-rm -f $(OBJECTS)
+	-rm -f $(OBJECTS) $(OBJECTS_C:.o=.d)
 	-rm -f $(EXECUTABLE)
 	-rm -f $(BINARY)
 	-rm -f $(DEBUG_FILE)
@@ -59,3 +61,5 @@ clean:
 .PHONY=disass
 disass:
 	$(OBJDUMP) -mi386 -d $(EXECUTABLE)
+
+-include $(OBJECTS_C:.o=.d)

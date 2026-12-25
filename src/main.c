@@ -12,6 +12,7 @@
 #include <fs/fat.h>
 #include <fs/fd.h>
 #include <fs/blk.h>
+#include <drivers/serial.h>
 
 void test_allocator();
 void elf_test();
@@ -69,6 +70,7 @@ __attribute__((section(".text.entry"))) void main()
     /* The bootloader doesn't clear .bss, zero-initialized globals rely on this */
     memset(__bss_start, 0, __bss_end - __bss_start);
     page_directory_adjust();
+    serial_init();
     isr_install();
     vga_open();
     vga_clear(BLACK);

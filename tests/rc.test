@@ -1,0 +1,3 @@
+#!/bin/sh
+# /etc/rc of the test image: runs the suite and powers off QEMU
+/test/run.sh

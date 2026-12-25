@@ -21,6 +21,9 @@ STAGE2_SECTORS  = $(call sectors_of,$(STAGE2_BIN))
 KERNEL_LBA      = $(shell echo $$(( $(STAGE2_LBA) + $(STAGE2_SECTORS) )))
 KERNEL_SECTORS  = $(call sectors_of,$(KERNEL_BIN))
 FAT_LBA         = $(shell echo $$(( $(KERNEL_LBA) + $(KERNEL_SECTORS) )))
+# FAT32 partition: 64 MiB (FAT_SIZE_KB for mkfs.fat, FAT_SECTORS for the MBR)
+FAT_SIZE_KB     = 65536
+FAT_SECTORS     = 131072
 
 # Real-mode load windows (addresses in init/include/macro.s): stage 2 goes
 # at 0x7E00 below the kernel buffer at 0xF000, the kernel from 0xF000 up to
@@ -32,4 +35,5 @@ LAYOUT_DEFS     = --defsym STAGE2_LBA=$(STAGE2_LBA) \
                   --defsym STAGE2_SECTORS=$(STAGE2_SECTORS) \
                   --defsym KERNEL_LBA=$(KERNEL_LBA) \
                   --defsym SEC=$(KERNEL_SECTORS) \
-                  --defsym FAT_LBA=$(FAT_LBA)
+                  --defsym FAT_LBA=$(FAT_LBA) \
+                  --defsym FAT_SECTORS=$(FAT_SECTORS)

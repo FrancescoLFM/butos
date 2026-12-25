@@ -1,4 +1,5 @@
 #include <libs/print.h>
+#include <libs/klog.h>
 #include <drivers/vga.h>
 #include <include/asm.h>
 #include <stdarg.h>
@@ -10,6 +11,9 @@ static char* digits = "0123456789abcdef";
 
 int putc_c(uint8_t color, int c)
 {
+    if (c != 0)
+        klog_putc((char) c);
+
     switch (c) {
     case '\n':
         vga_newline();

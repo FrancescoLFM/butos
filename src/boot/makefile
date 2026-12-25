@@ -3,9 +3,10 @@ include ../../toolchain.mk
 FLAGS = -Wall -Wextra -Werror
 FLAGS += -fno-pie -m32
 FLAGS += -g
-FLAGS += -I../.
+FLAGS += -I../. -I../../include/uapi
 
 CFLAGS = $(FLAGS)
+CFLAGS += -MMD -MP
 CFLAGS += -ffreestanding -nostdlib -fno-stack-protector -std=c99 -mgeneral-regs-only
 
 LDSCRIPT = boot.ld
@@ -45,7 +46,7 @@ $(BINARY): $(EXECUTABLE)
 
 .PHONY=clean
 clean:
-	-rm -f $(OBJECTS)
+	-rm -f $(OBJECTS) $(OBJECTS_C:.o=.d)
 	-rm -f $(EXECUTABLE)
 	-rm -f $(BINARY)
 	-rm -f $(DEBUG_FILE)
@@ -53,3 +54,5 @@ clean:
 .PHONY=disass
 disass:
 	$(OBJDUMP) -mi386 -d $(EXECUTABLE)
+
+-include $(OBJECTS_C:.o=.d)

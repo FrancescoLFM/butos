@@ -19,7 +19,7 @@ PART	= $(QEMUDIR)/fat_part.img
 TARGET	= $(IMG)
 SIZE	= 200K
 FORMAT  = raw
-VMARGS	= -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G
+VMARGS	= -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G
 
 DBG    ?= gdb
 DBGSYM  = src/butos
@@ -27,6 +27,10 @@ DBGSCR  = scripts/butos.gdb
 
 PROGDIR = programs
 PROGBIN = $(PROGDIR)/bin/*
+
+# Staging tree copied as-is on the FAT32 partition (every component installs here)
+SYSROOT = build/sysroot
+SYSDIRS = bin sbin usr/bin usr/include usr/lib usr/share etc tmp dev proc root home
 
 .PHONY=all
 all:
@@ -52,24 +56,29 @@ compdb:
 fat:
 	$(call color_text,91,"[MAKE] Creazione della partizione FAT32")
 	rm -f $(PART)
-	mkfs.fat -F 32 --mbr=y -C $(PART) 1000
-	mmd -i $(PART) ::/usr ::/usr/bin ::/bin ::/etc ::/tmp ::/proc
+	mkfs.fat -F 32 -s 1 --mbr=y -C $(PART) $(FAT_SIZE_KB)
 	$(call color_text,91,"[MAKE] Compilazione degli eseguibili di base")
 	$(MAKE) -C $(PROGDIR)
-	$(call color_text,91,"[MAKE] Copia degli eseguibili nella partizione")
-	mcopy -o -i $(PART) $(PROGBIN) ::/usr/bin/
-	dd if=$(PART) of=$(IMG) seek=$(FAT_LBA)
+	$(call color_text,91,"[MAKE] Preparazione del sysroot")
+	rm -rf $(SYSROOT)
+	for d in $(SYSDIRS); do mkdir -p $(SYSROOT)/$$d; done
+	cp $(PROGBIN) $(SYSROOT)/usr/bin/
+	if [ -d rootfs ]; then cp -R rootfs/. $(SYSROOT)/; fi
+	$(call color_text,91,"[MAKE] Copia del sysroot nella partizione")
+	mcopy -s -o -i $(PART) $(SYSROOT)/* ::/
+	dd if=$(PART) of=$(IMG) bs=512 seek=$(FAT_LBA) conv=notrunc
 
 $(TARGET): $(BINFILE)
 	$(call color_text,91,"[MAKE] Generazione del disco avviabile")
-	-mkdir $(QEMUDIR)
+	mkdir -p $(QEMUDIR)
+	rm -f $@
 	qemu-img create -f $(FORMAT) $@ $(SIZE)
-	dd if=$^ of=$@ conv=notrunc
+	dd if=$(BINFILE) of=$@ conv=notrunc
 
 
 $(BINFILE): $(ISO) $(INIT)
 	$(call color_text,91,"[MAKE] Generazione dell eseguibile complessivo")
-	-mkdir bin
+	mkdir -p bin
 	dd seek=0 bs=512 count=2 conv=notrunc if=$(INIT) of=$@
 	dd seek=$(STAGE2_LBA) bs=512 conv=notrunc if=$(BOOTFILE) of=$@
 	dd seek=$(KERNEL_LBA) bs=512 conv=notrunc if=$(ISO) of=$@
@@ -87,9 +96,16 @@ clean:
 	$(call color_text,91,"[MAKE] Pulizia dei file di compilazione nel bootloader")
 	$(MAKE) -C $(INITDIR) clean
 	$(call color_text,91,"[MAKE] Rimozione del disco generato")
-	rm $(TARGET)
-	rm $(BINFILE)
+	rm -f $(TARGET) $(BINFILE) $(PART) qemu/test.img
+	rm -rf build
 	$(MAKE) -C $(PROGDIR) clean
+
+# Boots a copy of the image headless with tests/ installed and /etc/rc
+# replaced by tests/rc.test, checks the serial output (scripts/run_tests.sh)
+.PHONY=test
+test: all
+	$(call color_text,91,"[MAKE] Esecuzione dei test")
+	FAT_LBA=$(FAT_LBA) sh scripts/run_tests.sh
 
 .PHONY=run
 run:
