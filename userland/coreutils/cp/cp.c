@@ -1,9 +1,10 @@
 /*
- * cp [-finpRrv] source target
- * cp [-finpRrv] source... directory
+ * cp [-finpRrv] [-H|-L|-P] source target
+ * cp [-finpRrv] [-H|-L|-P] source... directory
  * -R/-r copy directories recursively, -f remove a destination that can't
  * be opened, -i ask before overwriting, -n never overwrite, -p preserve
- * mode, owner and times, -v print each copy.
+ * mode, owner and times, -v print each copy. Symbolic links are followed
+ * unless -R is given; -L follows all, -H only operands, -P none.
  */
 
 #include <err.h>
@@ -20,7 +21,7 @@ int main(int argc, char *argv[])
     struct cu_cp_opts o = { 0 };
     struct stat st;
     const char *target;
-    int c, status = 0, target_dir;
+    int c, status = 0, target_dir, deref = -1;
 
     while ((c = getopt(argc, argv, "fiHLnPpRrv")) != -1) {
         switch (c) {
@@ -30,10 +31,14 @@ int main(int argc, char *argv[])
         case 'p': o.preserve = 1; break;
         case 'R': case 'r': o.recursive = 1; break;
         case 'v': o.verbose = 1; break;
-        case 'H': case 'L': case 'P': break;     /* no symbolic links on butos */
+        case 'H': deref = CU_DEREF_ARGS; break;
+        case 'L': deref = CU_DEREF_ALL; break;
+        case 'P': deref = CU_DEREF_NONE; break;
         default: cu_usage(1, USAGE);
         }
     }
+    /* Links are followed unless copying recursively (then -H, -L, -P) */
+    o.deref = deref >= 0 ? deref : o.recursive ? CU_DEREF_NONE : CU_DEREF_ALL;
     if (argc - optind < 2) {
         if (argc - optind == 1)
             warnx("missing destination file operand after '%s'", argv[optind]);

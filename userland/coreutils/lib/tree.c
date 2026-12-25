@@ -133,6 +133,8 @@ static void preserve(const char *dst, const struct stat *ss)
         warn("%s", dst);
 }
 
+static int copy_any(const char *src, const char *dst, const struct cu_cp_opts *o, int top);
+
 static int copy_dir(const char *src, const char *dst, const struct stat *ss,
                     int dst_exists, const struct cu_cp_opts *o)
 {
@@ -167,7 +169,7 @@ static int copy_dir(const char *src, const char *dst, const struct stat *ss,
     }
     for (char **p = names; *p; p++) {
         char *s = cu_join(src, *p), *d = cu_join(dst, *p);
-        if (cu_copy(s, d, o) < 0)
+        if (copy_any(s, d, o, 0) < 0)
             ret = -1;
         free(s);
         free(d);
@@ -184,16 +186,56 @@ static int copy_dir(const char *src, const char *dst, const struct stat *ss,
     return ret;
 }
 
-int cu_copy(const char *src, const char *dst, const struct cu_cp_opts *o)
+/* Recreates the symbolic link src at dst */
+static int copy_link(const char *src, const char *dst, int dst_exists, const struct cu_cp_opts *o)
 {
-    struct stat ss, ds;
-    int dst_exists, in, out, r;
+    char target[4096];
+    ssize_t n = readlink(src, target, sizeof target - 1);
 
-    if (stat(src, &ss) < 0) {
+    if (n < 0) {
         warn("%s", src);
         return -1;
     }
-    dst_exists = stat(dst, &ds) == 0;
+    target[n] = '\0';
+    if (dst_exists) {
+        if (o->no_clobber)
+            return 0;
+        if (o->interactive && !cu_confirm("overwrite '%s'? ", dst))
+            return 0;
+        unlink(dst);
+    }
+    if (symlink(target, dst) < 0) {
+        warn("%s", dst);
+        return -1;
+    }
+    if (o->verbose)
+        printf("'%s' -> '%s'\n", src, dst);
+    return 0;
+}
+
+int cu_copy(const char *src, const char *dst, const struct cu_cp_opts *o)
+{
+    return copy_any(src, dst, o, 1);
+}
+
+static int copy_any(const char *src, const char *dst, const struct cu_cp_opts *o, int top)
+{
+    struct stat ss, ds;
+    int dst_exists, in, out, r;
+    int follow = o->deref == CU_DEREF_ALL || (o->deref == CU_DEREF_ARGS && top);
+
+    if ((follow ? stat(src, &ss) : lstat(src, &ss)) < 0) {
+        warn("%s", src);
+        return -1;
+    }
+    dst_exists = lstat(dst, &ds) == 0;
+    if (S_ISLNK(ss.st_mode))
+        return copy_link(src, dst, dst_exists, o);
+    if (dst_exists && S_ISLNK(ds.st_mode) && stat(dst, &ds) < 0) {
+        /* Dangling link as destination: replace the link itself */
+        unlink(dst);
+        dst_exists = 0;
+    }
     if (dst_exists && cu_same_file(src, &ss, dst, &ds)) {
         warnx("'%s' and '%s' are the same file", src, dst);
         return -1;

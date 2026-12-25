@@ -134,10 +134,11 @@ int main(int argc, char *argv[])
         total.chars += v[i].chars;
     }
     if (fields > 1 || n > 1) {
-        long long m = total.lines;
-        if (total.words > m) m = total.words;
-        if (total.bytes > m) m = total.bytes;
-        if (total.chars > m) m = total.chars;
+        long long m = 0;
+        if (want_l && total.lines > m) m = total.lines;
+        if (want_w && total.words > m) m = total.words;
+        if (want_c && total.bytes > m) m = total.bytes;
+        if (want_m && total.chars > m) m = total.chars;
         width = digits(m);
     }
     for (int i = 0; i < n; i++)

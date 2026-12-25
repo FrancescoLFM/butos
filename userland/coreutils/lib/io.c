@@ -1,5 +1,6 @@
 /* I/O helpers: full writes, fd to fd copies, input operands, prompts */
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -92,4 +93,53 @@ int cu_finish(int status)
         return 1;
     }
     return status;
+}
+
+FILE *cu_fopen_in(const char *path)
+{
+    FILE *f = strcmp(path, "-") == 0 ? stdin : fopen(path, "r");
+
+    if (f == NULL)
+        warn("%s", path);
+    return f;
+}
+
+void cu_fclose_in(FILE *f)
+{
+    if (f != stdin)
+        fclose(f);
+    else
+        clearerr(stdin);
+}
+
+char *cu_slurp(const char *path, size_t *len)
+{
+    int fd = cu_open_in(path);
+    size_t n = 0, cap = 65536;
+    char *buf;
+    ssize_t r;
+
+    if (fd < 0) {
+        warn("%s", path);
+        return NULL;
+    }
+    buf = cu_xmalloc(cap + 1);
+    while ((r = read(fd, buf + n, cap - n)) > 0) {
+        n += (size_t) r;
+        if (n == cap) {
+            cap *= 2;
+            buf = realloc(buf, cap + 1);
+            if (buf == NULL)
+                err(1, NULL);
+        }
+    }
+    cu_close_in(fd);
+    if (r < 0) {
+        warn("%s", path);
+        free(buf);
+        return NULL;
+    }
+    buf[n] = '\0';
+    *len = n;
+    return buf;
 }

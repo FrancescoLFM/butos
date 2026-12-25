@@ -68,7 +68,7 @@ static int move(const char *src, const char *dst)
 
     /* Another file system: copy everything, then remove the source */
     {
-        struct cu_cp_opts co = { .recursive = 1, .preserve = 1, .force = 1 };
+        struct cu_cp_opts co = { .recursive = 1, .preserve = 1, .force = 1, .deref = CU_DEREF_NONE };
         struct cu_rm_opts ro = { .recursive = 1, .force = 1 };
 
         if (dst_exists) {

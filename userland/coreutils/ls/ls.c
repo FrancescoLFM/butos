@@ -1,12 +1,13 @@
 /*
- * ls [-1AaCcdFhilnpRrSstu] [file...]: list directory contents.
+ * ls [-1AaCcdFHhiLlnpRrSstu] [file...]: list directory contents.
  *
  * Output is one name per line unless stdout is a terminal (or -C), where
  * names go in columns sorted down. -l long format (mode, links, owner,
  * group, size, date, name), -n like -l with numeric ids, -a all entries,
  * -A all but . and .., -d directories as plain entries, -F/-p type
  * indicators, -R recursive, -h human sizes, -i inode numbers, -s sizes in
- * 1 KiB blocks, -t/-S sort by time/size, -c/-u use ctime/atime, -r reverse.
+ * 1 KiB blocks, -t/-S sort by time/size, -c/-u use ctime/atime, -r reverse,
+ * -L follows symbolic links, -H only those given as operands.
  */
 
 #include <dirent.h>
@@ -29,6 +30,7 @@ enum { ALL_NONE, ALL_ALMOST, ALL_ALL };
 
 static int format, sort_by = SORT_NAME, reverse, show_all = ALL_NONE, dirs_as_files;
 static int classify, slash_dirs, recursive, human, show_inode, show_blocks, numeric_ids;
+static int follow_all, follow_args;
 static char time_field = 'm';   /* m, c or a */
 static int term_width = 80;
 static int status;
@@ -218,6 +220,14 @@ static void list_long(struct entry *v, size_t n)
         }
         printf("%*s %s ", sw, size, date);
         print_name(e);
+        if (S_ISLNK(e->st.st_mode)) {
+            char target[1024];
+            ssize_t n = readlink(e->path, target, sizeof target - 1);
+            if (n >= 0) {
+                target[n] = '\0';
+                printf(" -> %s", target);
+            }
+        }
         putchar('\n');
     }
 }
@@ -234,41 +244,67 @@ static void list_one(struct entry *v, size_t n)
     }
 }
 
-/* Columns sorted down, like other ls implementations */
+static int entry_width(const struct entry *e, int iw, int bw)
+{
+    int w = (int) strlen(e->name) + (indicator(e) != 0);
+
+    if (show_inode)
+        w += iw + 1;
+    if (show_blocks)
+        w += bw + 1;
+    return w;
+}
+
+/* Columns sorted down; each column as wide as its widest name (+2) and as
+   many columns as fit the terminal width */
 static void list_columns(struct entry *v, size_t n)
 {
-    int iw, bw, maxw = 0, cols, rows;
+    int iw, bw, cols = 1, rows = (int) n, *w, *colw;
 
     if (n == 0)
         return;
     prefix_widths(v, n, &iw, &bw);
-    for (size_t i = 0; i < n; i++) {
-        int w = (int) strlen(v[i].name) + (indicator(&v[i]) != 0);
-        if (show_inode)
-            w += iw + 1;
-        if (show_blocks)
-            w += bw + 1;
-        if (w > maxw)
-            maxw = w;
+    w = cu_xmalloc(n * sizeof *w);
+    colw = cu_xmalloc(n * sizeof *colw);
+    for (size_t i = 0; i < n; i++)
+        w[i] = entry_width(&v[i], iw, bw);
+    for (int c = (int) n; c > 1; c--) {
+        int r = ((int) n + c - 1) / c, total = 0;
+        if ((r - 1) * c >= (int) n && c > 1)    /* same rows with fewer columns */
+            continue;
+        for (int k = 0; k < c; k++) {
+            int m = 0;
+            for (int j = k * r; j < (k + 1) * r && j < (int) n; j++)
+                if (w[j] > m)
+                    m = w[j];
+            total += m + (k + 1 < c ? 2 : 0);
+        }
+        if (total <= term_width) {
+            cols = c;
+            rows = r;
+            break;
+        }
     }
-    maxw += 2;
-    cols = term_width / maxw;
-    if (cols < 1)
-        cols = 1;
-    rows = ((int) n + cols - 1) / cols;
-    cols = ((int) n + rows - 1) / rows;
+    for (int k = 0; k < cols; k++) {
+        colw[k] = 0;
+        for (int j = k * rows; j < (k + 1) * rows && j < (int) n; j++)
+            if (w[j] > colw[k])
+                colw[k] = w[j];
+    }
     for (int r = 0; r < rows; r++) {
         for (int c = 0; c < cols; c++) {
             size_t i = (size_t) (c * rows + r);
-            int w;
+            int len;
             if (i >= n)
                 break;
-            w = print_prefix(&v[i], iw, bw) + print_name(&v[i]);
+            len = print_prefix(&v[i], iw, bw) + print_name(&v[i]);
             if (c + 1 < cols && i + (size_t) rows < n)
-                printf("%*s", maxw - w, "");
+                printf("%*s", colw[c] + 2 - len, "");
         }
         putchar('\n');
     }
+    free(w);
+    free(colw);
 }
 
 static void list_entries(struct entry *v, size_t n)
@@ -322,7 +358,8 @@ static void list_dir_entries(const char *path)
         }
         v[n].name = cu_xstrdup(nm);
         v[n].path = cu_join(path, nm);
-        v[n].ok = lstat(v[n].path, &v[n].st) == 0;
+        v[n].ok = (follow_all ? stat(v[n].path, &v[n].st) == 0 || lstat(v[n].path, &v[n].st) == 0
+                              : lstat(v[n].path, &v[n].st) == 0);
         if (!v[n].ok) {
             warn("%s", v[n].path);
             status = 1;
@@ -378,7 +415,7 @@ int main(int argc, char *argv[])
     const char *cols;
 
     format = isatty(STDOUT_FILENO) ? FMT_COLUMNS : FMT_ONE;
-    while ((c = getopt(argc, argv, "1AaCcdFhilnpRrSstu")) != -1) {
+    while ((c = getopt(argc, argv, "1AaCcdFHhiLlnpRrSstu")) != -1) {
         switch (c) {
         case '1': format = FMT_ONE; break;
         case 'A': show_all = ALL_ALMOST; break;
@@ -387,7 +424,9 @@ int main(int argc, char *argv[])
         case 'c': time_field = 'c'; break;
         case 'd': dirs_as_files = 1; break;
         case 'F': classify = 1; break;
+        case 'H': follow_args = 1; break;
         case 'h': human = 1; break;
+        case 'L': follow_all = 1; break;
         case 'i': show_inode = 1; break;
         case 'l': format = FMT_LONG; break;
         case 'n': format = FMT_LONG; numeric_ids = 1; break;
@@ -398,7 +437,7 @@ int main(int argc, char *argv[])
         case 's': show_blocks = 1; break;
         case 't': sort_by = SORT_TIME; break;
         case 'u': time_field = 'a'; break;
-        default: cu_usage(2, "ls [-1AaCcdFhilnpRrSstu] [file...]");
+        default: cu_usage(2, "ls [-1AaCcdFHhiLlnpRrSstu] [file...]");
         }
     }
     if (dirs_as_files)
@@ -416,7 +455,9 @@ int main(int argc, char *argv[])
     dirs = cu_xmalloc((size_t) nops * sizeof *dirs);
     for (int i = optind; i < argc; i++) {
         struct entry e = { .name = cu_xstrdup(argv[i]), .path = cu_xstrdup(argv[i]) };
-        if (stat(argv[i], &e.st) < 0) {
+        /* Operands that are links: followed unless -l, -d or -F (or -H/-L) */
+        int follow = follow_all || follow_args || !(format == FMT_LONG || dirs_as_files || classify);
+        if ((follow ? stat(argv[i], &e.st) : -1) < 0 && lstat(argv[i], &e.st) < 0) {
             warn("%s", argv[i]);
             status = 2;
             free(e.name);
