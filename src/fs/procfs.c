@@ -531,7 +531,18 @@ static int gen_process(struct text *t, struct pnode *n)
         add(t, "Pgid:\t%d\nSid:\t%d\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n", p->pgid, p->sid);
         add(t, "Tty:\t%s\nCwd:\t%s\n", p->ctty != NULL ? p->ctty->name : "?", cwd != NULL ? cwd : "?");
         add(t, "VmRSS:\t%u kB\n", p->mm ? (unsigned) (p->mm->resident * 4) : 0);
-        add(t, "SigPnd:\t%08x\nSigBlk:\t%08x\n", p->pending, p->blocked);
+        {
+            uint32_t ign = 0, cgt = 0;
+
+            for (int sig = 1; sig < BUTOS_NSIG; sig++) {
+                if (p->sigactions[sig].sa_handler == BUTOS_SIG_IGN)
+                    ign |= BUTOS_SIGMASK(sig);
+                else if (p->sigactions[sig].sa_handler != BUTOS_SIG_DFL)
+                    cgt |= BUTOS_SIGMASK(sig);
+            }
+            add(t, "SigPnd:\t%08x\nSigBlk:\t%08x\nSigIgn:\t%08x\nSigCgt:\t%08x\n",
+                p->pending, p->blocked, ign, cgt);
+        }
         add(t, "Utime:\t%u\nStime:\t%u\n", p->utime, p->stime);
         kfree(cwd);
         break;
