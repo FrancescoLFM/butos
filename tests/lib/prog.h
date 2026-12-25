@@ -53,7 +53,7 @@ static char *prog_slurp(int fd)
 static __attribute__((unused)) int prog_run(char *const argv[], const char *input, struct prog_result *res)
 {
     int out[2], in[2];
-    char errpath[] = "/tmp/pe_XXXXXX";
+    char errpath[] = "/tmp/pXXXXXX";    /* 8.3 base name for the interim FAT */
     int errfd = mkstemp(errpath);
     pid_t pid;
     int st;
