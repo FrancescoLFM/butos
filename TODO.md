@@ -1,30 +1,26 @@
-# Finire la base
-- finire il filesystem FAT32 - Almost done
-- aggiungere il supporto agli ELF
-- aggiungere i timer
-- aggiungere i processi
+# Fatto
+- filesystem FAT32 completo (nomi lunghi, rename, truncate, timestamp), VFS con tmpfs, devfs, procfs
+- ELF, timer (PIT, RTC), processi in ring 3, scheduler preemptive, fork/exec/wait, segnali, job control
+- libc propria (C99 + POSIX), shell POSIX, coreutils, strumenti di testo e di sistema, make, editor
+- compilatore C nativo (TinyCC) che compila anche se stesso
+- test automatici headless (`make test`)
 
-# Oltre la base
-## Roba a basso livello più complicata
-- supportare lo swapping
-- usare più di un core
-    scheduling
-    multiprocessing
-    multithreading
-- networking
+# Prossimi passi
+## Kernel
+- fork copy-on-write, `mmap` condiviso di file
+- priorità nello scheduler (`nice`), `setitimer` con risoluzione sotto il secondo
+- permessi reali: utenti e gruppi, bit di esecuzione su FAT32 (oggi tutti i file risultano eseguibili)
+- swapping
+- più di un core: SMP, multithreading (pthread nella libc)
+- networking (driver di rete, TCP/IP, socket)
+- ACPI completo invece del power-off specifico di QEMU
 
-## Alzare il livello di astrazione
-- progettare un modello di astrazione (e.g. su Unix "everything is a file")
-- creare un'api ispirata al modello di astrazione che abbiamo scelto
+## Userland
+- `awk` completo (se non presente), `vi`, `less`, `tar`, `gzip`, `patch`
+- fusi orari e locale nella libc, `SA_SIGINFO`, `sigaltstack`
+- shell: espansione della history (`!!`, `fc`), array
 
-> I programmi devono interagire con il kernel senza conoscere i dettagli di come è implementato. Possiamo anche astrarre poco, e rendere disponibili nell'api funzioni specifiche per ogni hardware specifico.
-
-# Creare un parco software
-- scrivere una libreria che consenta di usare l'api del kernel dal C (equivalente di unistd.h per unix)
-- scrivere la libreria standard del C wrappando la nostra api (consente di fare porting di software su butos)
-- scrivere una shell - ancora da rendere indipendente
-- scrivere un editor di testo
-- scrivere un assembler
-
-# Configurare la compilazione
-- creare uno script di configurazione
+## Toolchain
+- compilare la libc con tcc dentro butos (self-hosting completo del sistema)
+- un assembler/linker GNU-compatibile, porting di altro software
+- script di configurazione della build
