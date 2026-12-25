@@ -179,22 +179,46 @@ static char **simple_argv(const char *cmd)
     const char *t = cmd, *w;
     size_t n;
 
-    if (strpbrk(cmd, "\"'\\$;&|<>(){}*?[]~#=`!\n%^") != NULL)
+    if (strpbrk(cmd, "\"'\\$;&|<>(){}*?[]~#`!\n^") != NULL)
         return NULL;
     w = next_word(&t, &n);
-    if (w == NULL || is_builtin(w, n))
+    if (w == NULL || is_builtin(w, n) || memchr(w, '=', n) != NULL)
         return NULL;
     words_split(&ws, cmd);
     return ws.w;
 }
 
+/* ":", "true" and "false" with plain arguments: their status without a shell */
+static int trivial_command(const char *cmd)
+{
+    const char *t = cmd, *w;
+    size_t n;
+
+    if (strpbrk(cmd, "\"'\\$;&|<>(){}*?[]~#`!\n^") != NULL)
+        return -1;
+    w = next_word(&t, &n);
+    if (w == NULL)
+        return 0;
+    if ((n == 1 && *w == ':') || (n == 4 && strncmp(w, "true", 4) == 0))
+        return 0;
+    if (n == 5 && strncmp(w, "false", 5) == 0)
+        return 1;
+    return -1;
+}
+
 int run_command(const char *cmd, int *status)
 {
-    char **env = var_make_env();
-    char *shell = var_value("SHELL");
-    char **argv = simple_argv(cmd);
+    char **env, *shell, **argv;
     pid_t pid;
-    int st = 0;
+    int st = 0, trivial = trivial_command(cmd);
+
+    if (trivial >= 0) {
+        *status = trivial << 8;
+        return 0;
+    }
+    env = var_make_env();
+    shell = var_value("SHELL");
+    argv = simple_argv(cmd);
 
     if (*shell == '\0') {
         free(shell);
@@ -451,7 +475,9 @@ static int execute(struct file *f, struct recipe *r, struct dep *deps, struct de
         commands_run++;
         return 0;
     }
-    if (touch_mode && !f->phony) {
+    if (touch_mode) {
+        if (f->phony)
+            return 0;
         commands_run++;
         return touch_file(f);
     }

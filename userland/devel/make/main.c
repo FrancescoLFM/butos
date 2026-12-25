@@ -267,6 +267,32 @@ static void parse_makeflags(const char *mf)
     words_free(&ws);
 }
 
+/* Name length of a command line assignment ("VAR", "VAR+", "VAR:" ...) */
+static size_t cmdvar_name_len(const char *a)
+{
+    size_t n = strcspn(a, "=");
+
+    while (n > 0 && strchr(":+?!", a[n - 1]))
+        n--;
+    while (n > 0 && is_ws((unsigned char) a[n - 1]))
+        n--;
+    return n;
+}
+
+/* A plain assignment to the same name later on the command line replaces cmdvars.w[i] */
+static int cmdvar_overridden(int i)
+{
+    size_t n = cmdvar_name_len(cmdvars.w[i]);
+
+    for (int j = i + 1; j < cmdvars.n; j++) {
+        const char *b = cmdvars.w[j];
+
+        if (cmdvar_name_len(b) == n && strncmp(b, cmdvars.w[i], n) == 0 && (b[n] == '=' || b[n] == ':'))
+            return 1;
+    }
+    return 0;
+}
+
 static void set_makeflags(void)
 {
     struct buf b;
@@ -276,9 +302,14 @@ static void set_makeflags(void)
     buf_adds(&b, flag_letters);
     if (cmdvars.n > 0) {
         buf_adds(&b, b.len ? " -- " : "-- ");
+        int first = 1;
+
         for (int i = 0; i < cmdvars.n; i++) {
-            if (i > 0)
+            if (cmdvar_overridden(i))
+                continue;
+            if (!first)
                 buf_addc(&b, ' ');
+            first = 0;
             for (const char *p = cmdvars.w[i]; *p; p++) {
                 if (is_ws((unsigned char) *p) || *p == '\\')
                     buf_addc(&b, '\\');
