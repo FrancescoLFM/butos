@@ -238,6 +238,9 @@ details the contract above:
   queue, TIME_WAIT of 60 s. No window scaling (64 KiB in flight at most), SACK,
   timestamps, urgent data or SYN cookies. Initial sequence numbers and ports come from
   the generator of `/dev/random`, which is not cryptographic.
+* Names (libc): `/etc/hosts`, then DNS over UDP with a random port and identifier, over TCP
+  for truncated answers; `search`, `ndots`, `timeout` and `attempts` of `/etc/resolv.conf`.
+  A records only, no cache, no DNSSEC. `localhost` never leaves the machine.
 * `/proc/net/{dev,route,arp,tcp,udp,raw,unix}`. `SIOCSIFNETEM` is a butos extension:
   percentages of packets an interface loses and delays, to test TCP.
 * `printk` writes to the klog ring (`SYS_klog`) and to the console. A kernel panic

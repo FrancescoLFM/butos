@@ -3,3 +3,7 @@
 /route/route
 /ping/ping
 /dhcpc/dhcpc
+/nc/nc
+/wget/wget
+/host/host
+/httpd/httpd

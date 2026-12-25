@@ -1,7 +1,7 @@
 /*
  * ping - send ICMP echo requests
  *
- *   ping [-q] [-c count] [-i seconds] [-s size] [-t ttl] [-W seconds] address
+ *   ping [-q] [-c count] [-i seconds] [-s size] [-t ttl] [-W seconds] host
  *
  * Exits with 0 if at least one answer came back, 1 if none, 2 on errors.
  */
@@ -25,7 +25,7 @@ static void on_int(int sig)
 
 static void usage(void)
 {
-    fprintf(stderr, "Usage: ping [-q] [-c count] [-i seconds] [-s size] [-t ttl] [-W seconds] address\n");
+    fprintf(stderr, "Usage: ping [-q] [-c count] [-i seconds] [-s size] [-t ttl] [-W seconds] host\n");
     exit(2);
 }
 
@@ -85,9 +85,7 @@ int main(int argc, char **argv)
     }
     if (optind != argc - 1)
         usage();
-    if (!inet_aton(argv[optind], &to.sin_addr))
-        errx(2, "%s: not an IPv4 address", argv[optind]);
-    set_in((struct sockaddr *) &to, to.sin_addr.s_addr);
+    set_in((struct sockaddr *) &to, resolve(argv[optind], 2));
     fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (fd < 0)
         err(2, "socket");
@@ -97,7 +95,7 @@ int main(int argc, char **argv)
     sa.sa_handler = on_int;
     sigaction(SIGINT, &sa, NULL);
 
-    printf("PING %s: %d data bytes\n", inet_ntoa(to.sin_addr), size);
+    printf("PING %s (%s): %d data bytes\n", argv[optind], inet_ntoa(to.sin_addr), size);
     fflush(stdout);
     for (int i = 0; i < size; i++)
         out[sizeof(*req) + i] = (uint8_t) i;

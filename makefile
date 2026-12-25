@@ -21,7 +21,8 @@ SIZE	= 200K
 FORMAT  = raw
 # User mode network: the guest gets 10.0.2.15 by DHCP and reaches the outside
 # through the host. FWD lists ports of the host forwarded to the guest, e.g.
-# make run FWD="tcp::8080-:80 tcp::2323-:23"
+# make run FWD="tcp:127.0.0.1:8080-:80 tcp:127.0.0.1:2323-:23"
+# (without the address the port would be open to the network of the host)
 FWD     =
 comma   := ,
 space   := $(subst ,, )

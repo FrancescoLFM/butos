@@ -20,6 +20,7 @@ userland/libc/
   src/fp/           exact decimal <-> binary conversion (bignum), shared by strtod and printf
   src/malloc/       allocator: brk heap + mmap regions, binned free lists
   src/string/ ctype/ env/ exec/ signal/ time/ dirent/ regex/ pwd/ locale/ wchar/ math/ misc/
+  src/net/          inet.c (addresses), if.c, resolv.c (/etc/hosts and DNS), netdb.c (getaddrinfo, ...)
   hosttest/         host test harness (make hosttest) and the shared test cases
 userland/mk/
   user.ld           linker script of every program (0x08048000, text and data segments)
@@ -136,6 +137,9 @@ The native compiler uses the installed tree directly:
   tcgetpgrp/tcsetpgrp`), `isatty`, `ttyname`, `getpass`.
 * dirent (`opendir/fdopendir/readdir/readdir_r/rewinddir/seekdir/telldir/
   scandir/alphasort`), `ftw/nftw`, `glob`, `fnmatch`, `basename/dirname`.
+* Network: `inet_*`, `if_nametoindex` and friends, `getaddrinfo`, `getnameinfo`,
+  `gethostbyname/addr`, `getservby*`, `getprotoby*`; IPv4 only. Names come from
+  `/etc/hosts` and the DNS servers of `/etc/resolv.conf`, without a cache.
 * regex: BRE and ERE with classes, intervals, backreferences and GNU
   `\< \> \b \B \w \s \``; leftmost-longest matching by an NFA simulation
   (linear time), subexpressions by a backtracking pass on the found span.
