@@ -11,6 +11,7 @@
 #include <mm/kheap.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
+#include <net/net.h>
 #include <fs/vfs.h>
 #include <drivers/console.h>
 #include <drivers/keyboard.h>
@@ -47,6 +48,7 @@ void kmain(void)
     time_init(rtc_read_time());
     keyboard_start();
     serial_enable_input();
+    net_init();
     irq_enable();
 
     err = vfs_init();

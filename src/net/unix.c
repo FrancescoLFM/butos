@@ -13,6 +13,7 @@
  */
 
 #include <net/socket.h>
+#include <net/net.h>
 #include <net/ring.h>
 #include <fs/vfs.h>
 #include <proc/proc.h>
@@ -643,3 +644,21 @@ const struct sock_ops unix_dgram_ops = {
     .ioctl = unix_ioctl,
     .close = unix_close,
 };
+
+void unix_show(net_print_t out, void *ctx)
+{
+    static const char *const states[] = { "-", "LISTEN", "CONNECTED", "CLOSED" };
+
+    out(ctx, "%-6s %-10s %8s Path\n", "Type", "State", "RecvQ");
+    for (struct usock *u = usocks; u != NULL; u = u->next) {
+        int stream = u->so->type == SOCK_STREAM, abstract = u->namelen && u->name.sun_path[0] == '\0';
+        char path[sizeof(u->name.sun_path) + 1];
+
+        memcpy(path, u->name.sun_path, sizeof(u->name.sun_path));
+        path[sizeof(path) - 1] = '\0';
+
+        out(ctx, "%-6s %-10s %8u %s%s\n", stream ? "stream" : "dgram", states[u->state],
+            (unsigned) (stream ? u->rx.len : u->msg_bytes), abstract ? "@" : "",
+            path + abstract);
+    }
+}

@@ -6,6 +6,11 @@ export PATH
 # Scratch space
 [ -d /tmp ] || mkdir /tmp 2>/dev/null
 
+# Network: address, default route and /etc/resolv.conf from DHCP, in the background
+if ifconfig eth0 > /dev/null 2>&1; then
+    dhcpc -b eth0
+fi
+
 # Banner
 if [ -r /etc/motd ]; then
     while IFS= read -r line; do

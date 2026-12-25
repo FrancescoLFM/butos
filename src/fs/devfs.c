@@ -4,6 +4,7 @@
 #include <drivers/tty.h>
 #include <arch/pit.h>
 #include <mm/kheap.h>
+#include <libs/random.h>
 #include <libs/string.h>
 #include <butos/errno.h>
 #include <butos/dirent.h>
@@ -71,33 +72,6 @@ static void build_nodes(void)
 
 /* ---- memory devices ---- */
 
-static uint64_t rand_state;
-
-static uint64_t rdtsc(void)
-{
-    uint32_t lo, hi;
-
-    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t) hi << 32) | lo;
-}
-
-/* xorshift64*, reseeded with the time stamp counter on every read */
-static uint32_t rand_next(void)
-{
-    rand_state ^= rand_state >> 12;
-    rand_state ^= rand_state << 25;
-    rand_state ^= rand_state >> 27;
-
-    return (uint32_t) ((rand_state * 0x2545F4914F6CDD1DULL) >> 32);
-}
-
-static void rand_mix(uint64_t v)
-{
-    rand_state ^= v + 0x9E3779B97F4A7C15ULL + (rand_state << 6) + (rand_state >> 2);
-    if (rand_state == 0)
-        rand_state = 0x853C49E6748FEA9BULL;
-}
-
 static ssize_t null_read(struct file *f, void *buf, size_t n, off_t *pos)
 {
     (void) f; (void) buf; (void) n; (void) pos;
@@ -128,9 +102,8 @@ static ssize_t random_read(struct file *f, void *buf, size_t n, off_t *pos)
     uint8_t *out = buf;
 
     (void) f; (void) pos;
-    rand_mix(rdtsc() ^ ((uint64_t) ticks << 32));
     for (size_t i = 0; i < n; i += 4) {
-        uint32_t r = rand_next();
+        uint32_t r = random_next();
 
         memcpy(out + i, &r, MIN((size_t) 4, n - i));
     }
@@ -144,7 +117,7 @@ static ssize_t random_write(struct file *f, const void *buf, size_t n, off_t *po
 
     (void) f; (void) pos;
     for (size_t i = 0; i < n; i++)
-        rand_mix(in[i] | ((uint64_t) i << 8));
+        random_mix(in[i] | ((uint64_t) i << 8));
 
     return (ssize_t) n;
 }
@@ -354,7 +327,7 @@ static int devfs_mount(struct mount *m, const char *source, const void *data)
     (void) data;
     if (nnodes == 0) {
         build_nodes();
-        rand_mix(rdtsc() ^ time_now());
+        random_mix(time_now());
     }
     mount_time = time_now();
     m->root = vnode_new(m, ROOT_INO, S_IFDIR | 0755, &devfs_vnode_ops, NULL);

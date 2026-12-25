@@ -19,7 +19,14 @@ PART	= $(QEMUDIR)/fat_part.img
 TARGET	= $(IMG)
 SIZE	= 200K
 FORMAT  = raw
-VMARGS	= -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G
+# User mode network: the guest gets 10.0.2.15 by DHCP and reaches the outside
+# through the host. FWD lists ports of the host forwarded to the guest, e.g.
+# make run FWD="tcp::8080-:80 tcp::2323-:23"
+FWD     =
+comma   := ,
+space   := $(subst ,, )
+VMNET   = -netdev user,id=n0$(subst $(space),,$(foreach f,$(FWD),$(comma)hostfwd=$(f))) -device e1000,netdev=n0
+VMARGS	= -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET)
 
 DBG    ?= gdb
 DBGSYM  = src/butos

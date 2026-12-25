@@ -3,6 +3,7 @@
 #include <fs/blk.h>
 #include <drivers/tty.h>
 #include <proc/proc.h>
+#include <net/net.h>
 #include <arch/pit.h>
 #include <mm/kheap.h>
 #include <mm/pmm.h>
@@ -21,6 +22,8 @@
 #define ROOT_INO        1
 #define SELF_INO        2
 #define GLOBAL_INO      3
+#define NET_DIR_INO     0x40
+#define NET_INO         0x41
 #define PID_BASE        0x100
 #define PID_SPAN        128
 #define FD_KIND         32
@@ -28,7 +31,7 @@
 #define PID_COOKIE      0x1000
 
 enum pkind {
-    K_ROOT, K_SELF, K_GLOBAL, K_PID_DIR, K_STATUS, K_CMDLINE, K_STAT, K_CWD, K_FD_DIR, K_FD,
+    K_ROOT, K_SELF, K_GLOBAL, K_NET_DIR, K_NET, K_PID_DIR, K_STATUS, K_CMDLINE, K_STAT, K_CWD, K_FD_DIR, K_FD,
 };
 
 enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS };
@@ -76,6 +79,7 @@ static mode_t kind_mode(enum pkind kind)
 {
     switch (kind) {
     case K_ROOT:
+    case K_NET_DIR:
     case K_PID_DIR:
         return S_IFDIR | 0555;
     case K_FD_DIR:
@@ -99,6 +103,10 @@ static uint32_t node_ino(enum pkind kind, pid_t pid, int n)
         return SELF_INO;
     case K_GLOBAL:
         return GLOBAL_INO + (uint32_t) n;
+    case K_NET_DIR:
+        return NET_DIR_INO;
+    case K_NET:
+        return NET_INO + (uint32_t) n;
     case K_FD:
         return PID_BASE + (uint32_t) pid * PID_SPAN + FD_KIND + (uint32_t) n;
     default:
@@ -162,12 +170,21 @@ static int procfs_lookup(struct vnode *dir, const char *name, struct vnode **out
     case K_ROOT:
         if (!strcmp(name, "self"))
             return get_node(dir->mnt, K_SELF, 0, 0, out);
+        if (!strcmp(name, "net"))
+            return get_node(dir->mnt, K_NET_DIR, 0, 0, out);
         for (size_t i = 0; i < ARR_SIZE(global_names); i++)
             if (!strcmp(name, global_names[i]))
                 return get_node(dir->mnt, K_GLOBAL, 0, (int) i, out);
         if (parse_num(name, 0x7FFFFF, &n) || live_process(n) == NULL)
             return -ENOENT;
         return get_node(dir->mnt, K_PID_DIR, n, 0, out);
+    case K_NET_DIR:
+        if (!strcmp(name, ".."))
+            return get_node(dir->mnt, K_ROOT, 0, 0, out);
+        for (int i = 0; i < NET_PROC_COUNT; i++)
+            if (!strcmp(name, net_proc_names[i]))
+                return get_node(dir->mnt, K_NET, 0, i, out);
+        return -ENOENT;
     case K_PID_DIR:
         if (!strcmp(name, ".."))
             return get_node(dir->mnt, K_ROOT, 0, 0, out);
@@ -196,14 +213,14 @@ static int procfs_readdir(struct vnode *dir, off_t *pos, filldir_t fill, void *c
 
     switch (d->kind) {
     case K_ROOT: {
-        size_t fixed = ARR_SIZE(global_names) + 1;
+        size_t fixed = ARR_SIZE(global_names) + 2;
 
-        /* self and the global files, then the processes in pid order */
+        /* self, net and the global files, then the processes in pid order */
         for (size_t i = (size_t) (*pos - 2); *pos < PID_COOKIE && i < fixed; i++) {
-            const char *name = i == 0 ? "self" : global_names[i - 1];
-            uint32_t ino = i == 0 ? SELF_INO : GLOBAL_INO + (uint32_t) (i - 1);
+            const char *name = i == 0 ? "self" : i == 1 ? "net" : global_names[i - 2];
+            uint32_t ino = i == 0 ? SELF_INO : i == 1 ? NET_DIR_INO : GLOBAL_INO + (uint32_t) (i - 2);
 
-            if (fill(ctx, name, ino, i == 0 ? DT_LNK : DT_REG, (off_t) i + 3))
+            if (fill(ctx, name, ino, i == 0 ? DT_LNK : i == 1 ? DT_DIR : DT_REG, (off_t) i + 3))
                 return 0;
             *pos = (off_t) i + 3;
         }
@@ -225,6 +242,13 @@ static int procfs_readdir(struct vnode *dir, off_t *pos, filldir_t fill, void *c
             *pos = PID_COOKIE + best->pid + 1;
         }
     }
+    case K_NET_DIR:
+        for (int i = (int) (*pos - 2); i < NET_PROC_COUNT; i++) {
+            if (fill(ctx, net_proc_names[i], NET_INO + (uint32_t) i, DT_REG, (off_t) i + 3))
+                return 0;
+            *pos = (off_t) i + 3;
+        }
+        return 0;
     case K_PID_DIR:
         if (live_process(d->pid) == NULL)
             return 0;
@@ -347,8 +371,10 @@ static int procfs_follow(struct vnode *vp, struct vnode **out, struct file **fou
 
 /* ---- text files ---- */
 
-static void add(struct text *t, const char *fmt, ...)
+/* Appends to a struct text (a net_print_t too, hence the void pointer) */
+static void add(void *ctx, const char *fmt, ...)
 {
+    struct text *t = ctx;
     va_list list;
 
     va_start(list, fmt);
@@ -592,6 +618,8 @@ static int procfs_open(struct vnode *vp, struct file *f)
     }
     if (n->kind == K_GLOBAL)
         gen_global(t, n->n);
+    else if (n->kind == K_NET)
+        net_proc_show(n->n, add, t);
     else
         err = gen_process(t, n);
     if (err) {

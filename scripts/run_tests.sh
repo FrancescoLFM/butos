@@ -7,6 +7,11 @@
 # with "ALL TESTS PASSED" or "TESTS FAILED" and powers off through
 # isa-debug-exit. Then the partition is checked with fsck.fat.
 #
+# The guest has a network card on a QEMU user mode network. tests/net only
+# talks to QEMU itself: its DHCP server, its gateway 10.0.2.2 and a TCP echo
+# server, "cat" behind 10.0.2.100 port 7. (restrict=on would close the network
+# to the outside, but also keep the gateway and the DNS out of DHCP.)
+#
 # Environment: FAT_LBA (from layout.mk, required), TIMEOUT (seconds, 300),
 # BOOTS (boots to run, 2: the second one checks what the first one wrote).
 set -u
@@ -42,7 +47,8 @@ while [ $boot -le "$BOOTS" ]; do
     qemu-system-x86_64 -display none -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -device piix3-ide,id=ide -drive id=disk,file="$IMG",format=raw,if=none \
-        -device ide-hd,drive=disk,bus=ide.0 -m 512M &
+        -device ide-hd,drive=disk,bus=ide.0 -m 512M \
+        -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 &
     qpid=$!
     elapsed=0
     while kill -0 $qpid 2>/dev/null; do

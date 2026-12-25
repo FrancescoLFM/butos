@@ -37,6 +37,24 @@ uintptr_t vmm_kernel_pgdir(void)
     return virt_to_phys(kernel_pgdir);
 }
 
+volatile void *vmm_map_mmio(uintptr_t phys, size_t size)
+{
+    static uintptr_t next = MMIO_BASE;
+    uintptr_t base = ALIGN_DOWN(phys, LARGE_PAGE), va = next;
+    size_t pages = (phys - base + size + LARGE_PAGE - 1) / LARGE_PAGE;
+
+    if (pages > (MMIO_END - next) / LARGE_PAGE)
+        return NULL;
+    for (size_t i = 0; i < pages; i++) {
+        kernel_pgdir[PDE_INDEX(next)] = (base + i * LARGE_PAGE) | PTE_P | PTE_W | PTE_PWT | PTE_PCD |
+                                        PTE_PS | PTE_G;
+        invlpg(next);
+        next += LARGE_PAGE;
+    }
+
+    return (volatile void *) (va + (phys - base));
+}
+
 static int mm_is_active(struct mm *mm)
 {
     return read_cr3() == mm->pgdir_phys;

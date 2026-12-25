@@ -1,4 +1,6 @@
 #include <net/socket.h>
+#include <net/net.h>
+#include <net/inet.h>
 #include <proc/signal.h>
 #include <arch/cpu.h>
 #include <arch/pit.h>
@@ -16,6 +18,8 @@ static const struct {
 } protocols[] = {
     { AF_UNIX, SOCK_STREAM, 0, 0, &unix_stream_ops },
     { AF_UNIX, SOCK_DGRAM, 0, 0, &unix_dgram_ops },
+    { AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0, &udp_ops },
+    { AF_INET, SOCK_RAW, 0, 1, &raw_ops },
 };
 
 struct socket *sock_alloc(int domain, int type, int protocol, const struct sock_ops *ops)
@@ -51,6 +55,8 @@ int sock_create(int domain, int type, int protocol, struct socket **out)
             protocol = protocols[i].protocol;
         if (protocol != protocols[i].protocol && !protocols[i].any)
             return -EPROTONOSUPPORT;
+        if (protocol == 0 && protocols[i].any)
+            return -EPROTONOSUPPORT;    /* there is no default to fall back on */
         so = sock_alloc(domain, type, protocol, protocols[i].ops);
         if (so == NULL)
             return -ENOMEM;
@@ -87,6 +93,9 @@ int sock_wait(struct socket *so, int flags, uint32_t start, uint32_t timeo)
 
     if (flags & MSG_DONTWAIT)
         return -EAGAIN;
+    /* What this process just sent may be for this host, and be the event it waits for */
+    if (net_poll())
+        return 0;
     if (timeo) {
         if (ticks - start >= timeo)
             return -EAGAIN;
@@ -188,7 +197,11 @@ int sock_setsockopt(struct socket *so, int level, int name, const void *val, siz
     case SO_BROADCAST:
         return set_flag(so, SOPT_BROADCAST, val, len);
     case SO_KEEPALIVE:
-        return set_flag(so, SOPT_KEEPALIVE, val, len);
+        n = set_flag(so, SOPT_KEEPALIVE, val, len);
+        /* TCP has a timer to start */
+        if (n == 0 && so->ops->setsockopt != NULL)
+            so->ops->setsockopt(so, level, name, val, len);
+        return n;
     case SO_LINGER:
         if (len < sizeof(lg))
             return -EINVAL;

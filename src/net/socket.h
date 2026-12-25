@@ -66,6 +66,7 @@ struct socket {
     int err;                    /* pending asynchronous error (positive errno) */
     unsigned options;           /* SOPT_* */
     int bound_if;               /* SO_BINDTODEVICE: interface index, 0 if none */
+    int ttl;                    /* IP_TTL */
     size_t rcvbuf;              /* datagram sockets */
     uint32_t rcvtimeo, sndtimeo;    /* ticks, 0: forever */
     struct wait_queue wait;     /* readers, writers, accept, connect */

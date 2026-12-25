@@ -2,6 +2,7 @@
 #include <arch/idt.h>
 #include <include/asm.h>
 #include <proc/sched.h>
+#include <proc/timer.h>
 
 #define PIT_FREQ        1193182
 #define PIT_CHANNEL0    0x40
@@ -13,6 +14,7 @@ static void pit_handler(struct trapframe *tf)
 {
     ticks++;
     sched_tick(tf);
+    timers_run();
 }
 
 void pit_init(void)

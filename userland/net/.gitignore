@@ -1,0 +1,5 @@
+# Programs, built in place
+/ifconfig/ifconfig
+/route/route
+/ping/ping
+/dhcpc/dhcpc
