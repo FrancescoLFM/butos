@@ -18,6 +18,7 @@ static const struct {
 } protocols[] = {
     { AF_UNIX, SOCK_STREAM, 0, 0, &unix_stream_ops },
     { AF_UNIX, SOCK_DGRAM, 0, 0, &unix_dgram_ops },
+    { AF_INET, SOCK_STREAM, IPPROTO_TCP, 0, &tcp_ops },
     { AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0, &udp_ops },
     { AF_INET, SOCK_RAW, 0, 1, &raw_ops },
 };

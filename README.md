@@ -16,6 +16,7 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
   - devfs: `/dev/null`, `zero`, `random`, `console`, `tty`, `ttyS0`, `hda`...
   - procfs: `/proc/<pid>`, `meminfo`, `mounts`...
 - **Terminal**: termios ttys on the VGA console and COM1. They have a line discipline, Ctrl+C/Ctrl+Z, and a VT100/ANSI emulator on the VGA text screen.
+- **Network**: TCP/IP over an Intel 8254x (e1000) card: ARP, IPv4, ICMP, UDP, TCP, configured by DHCP; BSD sockets, `AF_UNIX` included. Tools: `ifconfig route ping dhcpc`.
 - **libc** (`userland/libc/`): C99 plus a large POSIX subset, written from scratch. It covers stdio, printf/scanf with correctly rounded floats, malloc, signals, setjmp, time, termios, dirent, regex, glob, getopt and an x87 libm. See `doc/libc.md`.
 - **Userland** (`userland/`):
   - `/bin/sh`: a POSIX shell with job control and line editing (`doc/shell.md`).
@@ -44,6 +45,7 @@ Override the toolchain prefix with `make CROSS=<prefix>` (see `toolchain.mk`).
 ```
 > make            # bootloader, kernel, libc, userland, tcc -> qemu/vhdd.img
 > make run        # boot in QEMU (console also on the terminal through -serial stdio)
+                  # make run FWD="tcp::8080-:80" forwards port 8080 of the host to port 80
 > make vnc        # same, with a VNC display
 > make test       # headless test suite: boots twice, checks the results and runs fsck.fat
 > make debug      # QEMU + gdb (scripts/butos.gdb)
@@ -66,7 +68,7 @@ butos/
 │   ├── sys/            system call table and handlers
 │   └── libs/           kernel string/print/klog
 ├── include/uapi/butos/ ABI headers shared by kernel and libc
-├── userland/           libc, init, sh, coreutils, text, sys, devel (make, tcc...), texted
+├── userland/           libc, init, sh, coreutils, text, sys, net, devel (make, tcc...), texted
 ├── ports/tinycc/       vendored TinyCC with the butos patches
 ├── rootfs/             files copied as-is onto the partition (/etc...)
 ├── tests/              test suites run by `make test`

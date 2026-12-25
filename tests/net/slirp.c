@@ -1,11 +1,10 @@
 /*
  * The network card, against the user mode network of QEMU (scripts/run_tests.sh):
- * DHCP, ARP and ICMP with its gateway 10.0.2.2. No access to the real network.
+ * DHCP, ARP and ICMP with its gateway 10.0.2.2, TCP with the echo server at
+ * 10.0.2.100 port 7. No access to the real network.
  */
 
-#include "net.h"
-#include <arpa/inet.h>
-#include <net/if.h>
+#include "tcp.h"
 
 static char text[8192];
 
@@ -19,6 +18,23 @@ static const char *file(const char *path)
     text[n] = '\0';
     close(fd);
     return text;
+}
+
+/* A TCP that isn't ours at the other end */
+static void test_echo(void)
+{
+    struct sockaddr_in a = in(0x0A000264, 7);
+    int fd = client(&a);
+    pid_t pid = fork();
+
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        send_pattern(fd, 300000);
+        _exit(0);
+    }
+    recv_pattern(fd, 300000);
+    wait_ok(pid);
+    close(fd);
 }
 
 int main(void)
@@ -41,6 +57,8 @@ int main(void)
     CHECK_EQ(system("ping -q -c 2 -i 0.1 -s 4000 10.0.2.2"), 0);
     /* This host's own address goes through the loopback */
     CHECK_EQ(system("ping -q -c 1 10.0.2.15"), 0);
+
+    test_echo();
 
     /* Nobody has this address: ARP gives up after three seconds */
     s = socket(AF_INET, SOCK_DGRAM, 0);

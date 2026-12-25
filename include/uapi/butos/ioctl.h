@@ -12,7 +12,7 @@
 #define TIOCSCTTY       0x540E
 #define TIOCGPGRP       0x540F  /* pid_t * */
 #define TIOCSPGRP       0x5410  /* const pid_t * */
-#define TIOCOUTQ        0x5411  /* int *: bytes not sent yet (always 0) */
+#define TIOCOUTQ        0x5411  /* int *: bytes not sent yet (0 on a tty) */
 #define TIOCGWINSZ      0x5413  /* struct winsize * */
 #define TIOCSWINSZ      0x5414
 #define FIONREAD        0x541B  /* int *: bytes ready to read */

@@ -226,6 +226,20 @@ details the contract above:
   When the session leader exits, its foreground group gets SIGHUP + SIGCONT and the
   tty is free again. `TIOCSWINSZ` sends SIGWINCH.
 * Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
+* Sockets (`net/`): AF_UNIX (stream, datagram, `socketpair`, names in tmpfs, since FAT32
+  has no socket files, or in the abstract namespace; no SCM_RIGHTS) and AF_INET (stream, datagram, raw). `poll`,
+  `readv`/`writev`, `O_NONBLOCK`, SO_RCVTIMEO/SO_SNDTIMEO, SO_REUSEADDR, SO_BROADCAST,
+  SO_KEEPALIVE, SO_BINDTODEVICE, SO_ERROR work; SO_LINGER only with a zero time (reset);
+  SO_SNDBUF and the RCVBUF of streams are fixed at 64 KiB. No MSG_OOB, no IPv6.
+* IPv4: loopback and one Ethernet driver (Intel 8254x, `eth0`), ARP, static routes,
+  fragmentation and reassembly, ICMP echo and errors. No forwarding, no multicast.
+* TCP: RFC 9293 with NewReno congestion control, RFC 6298 retransmission timer (200 ms
+  to 60 s), Nagle, delayed ACKs (40 ms), zero window probes, keepalive, out of order
+  queue, TIME_WAIT of 60 s. No window scaling (64 KiB in flight at most), SACK,
+  timestamps, urgent data or SYN cookies. Initial sequence numbers and ports come from
+  the generator of `/dev/random`, which is not cryptographic.
+* `/proc/net/{dev,route,arp,tcp,udp,raw,unix}`. `SIOCSIFNETEM` is a butos extension:
+  percentages of packets an interface loses and delays, to test TCP.
 * `printk` writes to the klog ring (`SYS_klog`) and to the console. A kernel panic
   prints registers and a backtrace, then exits QEMU through isa-debug-exit (status
   0x7f, QEMU exit code 255) or halts.
