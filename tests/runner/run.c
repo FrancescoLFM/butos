@@ -8,6 +8,7 @@
  */
 
 #include "rt.h"
+#include <butos/ioctl.h>
 
 #define TEST_ROOT       "/test"
 #define TEST_TIMEOUT    30
@@ -79,12 +80,19 @@ static int run_test(const char *suite, const char *dir, const char *name)
         /* Own process group, so a timeout kills everything it started */
         sc2(setpgid, 0, 0);
         sig_default(SIGALRM);
+        sig_default(SIGTTOU);
         sc1(chdir, dir);
         r = sc3(execve, path, argv, environ);
         rt_fprintf(2, "run: execve %s: %ld\n", path, r);
         rt_exit(127);
     }
     sc2(setpgid, pid, pid);
+    /* The test owns the terminal while it runs (no SIGTTIN/SIGTTOU stops) */
+    {
+        long pgrp = pid;
+
+        sc3(ioctl, 0, TIOCSPGRP, &pgrp);
+    }
 
     timed_out = 0;
     sc1(alarm, TEST_TIMEOUT);
@@ -104,6 +112,11 @@ static int run_test(const char *suite, const char *dir, const char *name)
         }
     }
     sc1(alarm, 0);
+    {
+        long self = sc0(getpid);
+
+        sc3(ioctl, 0, TIOCSPGRP, &self);
+    }
     /* Reap whatever the test left behind in its process group */
     sc2(kill, -pid, SIGKILL);
     while (sc3(waitpid, -1, &status + 0, WNOHANG) > 0)
@@ -133,6 +146,8 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
     sig_handle(SIGALRM, on_alarm, 0);
+    /* Taking the terminal back from a test's process group must not stop the runner */
+    sig_handle(SIGTTOU, BUTOS_SIG_IGN, 0);
 
     nsuites = list(TEST_ROOT, S_IFDIR, suites);
     for (int s = 0; s < nsuites; s++) {
