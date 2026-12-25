@@ -1,0 +1,7 @@
+# Test binaries: keep only sources
+*
+!*.c
+!*.h
+!makefile
+!.gitignore
+!data/

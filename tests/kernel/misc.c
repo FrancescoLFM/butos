@@ -35,6 +35,10 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(sc1(setuid, 0), 0);
     CHECK_EQ(sc1(setuid, 5), -EPERM);
     CHECK_EQ(wait_for(spawn(new_session, NULL)), 0);
+    /* init (pid 1) can't be killed or stopped from user space */
+    CHECK_EQ(sc2(kill, 1, SIGKILL), 0);
+    CHECK_EQ(sc2(kill, 1, SIGSTOP), 0);
+    CHECK_EQ(sc2(kill, 1, 0), 0);
 
     CHECK_EQ(sc1(uname, &u), 0);
     CHECK(!strcmp(u.sysname, "butos"));
@@ -86,6 +90,7 @@ int main(int argc, char **argv, char **envp)
     n = read_file("/proc/self/status", buf, sizeof(buf));
     CHECK(n > 0);
     CHECK(strstr(buf, "misc") != NULL);
+    CHECK(strstr(buf, "SigCgt:\t") != NULL);
     n = read_file("/proc/self/cmdline", buf, sizeof(buf));
     CHECK(n > 0);
     CHECK(!strcmp(buf, "misc"));

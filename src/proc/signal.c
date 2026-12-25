@@ -110,6 +110,14 @@ void signal_force(struct process *p, int sig)
     signal_send(p, sig);
 }
 
+/* Like Linux, init only gets the signals it catches when they come from user space */
+static int init_protected(struct process *p, int sig)
+{
+    return p->pid == INIT_PID && sig > 0 &&
+           (sig == SIGKILL || sig == SIGSTOP ||
+            p->sigactions[sig].sa_handler == BUTOS_SIG_DFL);
+}
+
 int signal_pgrp(pid_t pgid, int sig)
 {
     int found = 0;
@@ -118,7 +126,7 @@ int signal_pgrp(pid_t pgid, int sig)
         if (p->pgid != pgid || p->state == PROC_ZOMBIE)
             continue;
         found = 1;
-        if (sig)
+        if (sig && !init_protected(p, sig))
             signal_send(p, sig);
     }
 
@@ -136,7 +144,7 @@ int signal_kill(pid_t pid, int sig)
         p = proc_find(pid);
         if (p == NULL)
             return -ESRCH;
-        if (sig)
+        if (sig && !init_protected(p, sig))
             signal_send(p, sig);
         return 0;
     }
