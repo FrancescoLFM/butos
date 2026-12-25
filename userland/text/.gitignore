@@ -1,0 +1,5 @@
+# build outputs: keep only sources and makefiles
+*/*
+!*/*.c
+!*/*.h
+!*/makefile

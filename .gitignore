@@ -30,7 +30,12 @@ build/
 !/tests/libc/*.h
 !/tests/libc/makefile
 !/tests/libc/data/
+!/tests/libc/bin/
 /tests/libc/bin/*
 !/tests/libc/bin/*.c
 /userland/example/example
 .claude/worktrees/
+/tests/text/*
+!/tests/text/*.c
+!/tests/text/makefile
+!/tests/text/data/
