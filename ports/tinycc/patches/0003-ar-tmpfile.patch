@@ -1,0 +1,36 @@
+butos: "tcc -ar" builds the archive body in a tmpfile() instead of
+"<lib>.tmp", which is not a valid FAT 8.3 file name.
+
+diff --git a/tcctools.c b/tcctools.c
+index 46f15d1..ea2a52c 100644
+--- a/tcctools.c
++++ b/tcctools.c
+@@ -180,8 +180,14 @@ finish:
+     }
+     created_file = argv[i_lib];
+ 
++#if TARGETOS_butos
++    /* "<lib>.tmp" is not a valid FAT 8.3 name: use an anonymous file */
++    tfile[0] = '\0';
++    if ((fo = tmpfile()) == NULL)
++#else
+     sprintf(tfile, "%s.tmp", argv[i_lib]);
+     if ((fo = fopen(tfile, "wb+")) == NULL)
++#endif
+     {
+         fprintf(stderr, "tcc: ar: can't create temporary file %s\n", tfile);
+         goto the_end;
+@@ -331,8 +337,11 @@ the_end:
+         fclose(fh);
+     if (created_file && ret != 0)
+         remove(created_file);
+-    if (fo)
+-        fclose(fo), remove(tfile);
++    if (fo) {
++        fclose(fo);
++        if (tfile[0])
++            remove(tfile);
++    }
+     return ret;
+ }
+ 
