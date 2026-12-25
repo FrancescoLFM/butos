@@ -1,430 +1,704 @@
-#include <fs/fat.h>
+/*
+ * FAT32 directories: 32-byte slots holding short (8.3) entries, each one
+ * optionally preceded by VFAT long name slots (13 UTF-16 characters each,
+ * last part first, all carrying the checksum of the short name). Names
+ * cross the system call interface as UTF-8; characters outside the Basic
+ * Multilingual Plane are refused, bytes that aren't valid UTF-8 are taken
+ * as Latin-1. Lookups are case-insensitive (ASCII and Latin-1), names keep
+ * the case they were created with.
+ */
+
+#include <fs/fat32/fat32.h>
 #include <mm/kheap.h>
 #include <libs/string.h>
-#include <libs/print.h>
+#include <butos/errno.h>
 
-#define TOLOWER(C)   ((C >= 'A' && C <= 'Z') ? C + 32 : C) 
+#define ALIAS_MAX       32767
+#define DIR_SLOTS_MAX   65536
 
-void entry_array_destroy(entry_t **entries, size_t num_entries)
+/* UTF-16 positions of the 13 characters inside a long name slot */
+static const uint8_t lfn_offsets[FAT_LFN_CHARS] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+
+static uint8_t lfn_checksum(const uint8_t *name)
 {
-    for (size_t i = 0; i < num_entries; i++) {
-        if (entries[i] != NULL)
-            kfree(entries[i]);
-    }
+    uint8_t sum = 0;
 
-    kfree(entries);
+    for (int i = 0; i < 11; i++)
+        sum = (uint8_t) (((sum & 1) << 7) + (sum >> 1) + name[i]);
+
+    return sum;
 }
 
-entry_t **entry_array_create(size_t num_entries)
+static uint16_t fold(uint16_t c)
 {
-    entry_t **entries;
+    if (c >= 'a' && c <= 'z')
+        return (uint16_t) (c - 32);
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7)
+        return (uint16_t) (c - 32);
 
-    entries = kcalloc(num_entries, sizeof(*entries));
-    if (entries == NULL)
-        return NULL;
-    
-    for (size_t i = 0; i < num_entries; i++) {
-        entries[i] = kcalloc(1, sizeof(*entries[i]));
-        if (entries[i] == NULL) {
-            entry_array_destroy(entries, num_entries);
-            return NULL;
+    return c;
+}
+
+/* One character of UTF-8 (Latin-1 for an invalid byte), 0xFFFFFFFF outside the BMP */
+static uint32_t utf8_next(const uint8_t **sp)
+{
+    const uint8_t *s = *sp;
+    uint32_t cp;
+
+    if (s[0] >= 0xC2 && s[0] < 0xE0 && (s[1] & 0xC0) == 0x80) {
+        cp = ((uint32_t) (s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+        *sp = s + 2;
+        return cp;
+    }
+    if ((s[0] & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        cp = ((uint32_t) (s[0] & 0x0F) << 12) | ((uint32_t) (s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+        if (cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF)) {
+            *sp = s + 3;
+            return cp;
+        }
+    }
+    if ((s[0] & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 &&
+        (s[3] & 0xC0) == 0x80)
+        return 0xFFFFFFFF;
+    *sp = s + 1;
+
+    return s[0];
+}
+
+int fat_name_to_utf16(const char *name, uint16_t *out)
+{
+    const uint8_t *s = (const uint8_t *) name;
+    int len = 0;
+
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+
+        if (cp == 0xFFFFFFFF || cp < 0x20 || (cp < 0x80 && strchr("\"*/:<>?\\|", (int) cp) != NULL))
+            return -EINVAL;
+        if (len >= FAT_LFN_MAX)
+            return -ENAMETOOLONG;
+        out[len++] = (uint16_t) cp;
+    }
+
+    return len;
+}
+
+void fat_utf16_to_name(const uint16_t *in, int len, char *out, size_t size)
+{
+    size_t n = 0;
+
+    for (int i = 0; i < len; i++) {
+        uint16_t c = in[i];
+
+        if (c < 0x80) {
+            if (n + 2 > size)
+                break;
+            out[n++] = (char) c;
+        } else if (c < 0x800) {
+            if (n + 3 > size)
+                break;
+            out[n++] = (char) (0xC0 | (c >> 6));
+            out[n++] = (char) (0x80 | (c & 0x3F));
+        } else {
+            if (n + 4 > size)
+                break;
+            out[n++] = (char) (0xE0 | (c >> 12));
+            out[n++] = (char) (0x80 | ((c >> 6) & 0x3F));
+            out[n++] = (char) (0x80 | (c & 0x3F));
+        }
+    }
+    out[n] = '\0';
+}
+
+/* Display form of a short name ("NAME.EXT", lower case parts as flagged) */
+static int short_to_utf16(const struct fat_dirent *de, uint16_t *out)
+{
+    int n = 0;
+
+    for (int i = 0; i < 8 && de->name[i] != ' '; i++) {
+        uint8_t c = de->name[i];
+
+        if (i == 0 && c == 0x05)
+            c = 0xE5;
+        if ((de->ntres & FAT_NT_LOWER_BASE) && c >= 'A' && c <= 'Z')
+            c = (uint8_t) (c + 32);
+        out[n++] = c;
+    }
+    if (de->name[8] != ' ') {
+        out[n++] = '.';
+        for (int i = 8; i < 11 && de->name[i] != ' '; i++) {
+            uint8_t c = de->name[i];
+
+            if ((de->ntres & FAT_NT_LOWER_EXT) && c >= 'A' && c <= 'Z')
+                c = (uint8_t) (c + 32);
+            out[n++] = c;
         }
     }
 
-    return entries;
+    return n;
 }
 
-dir_t *dir_init(fat_fs_t *fs, entry_t *entry)
+static int names_equal(const uint16_t *a, int alen, const uint16_t *b, int blen)
 {
-    dir_t *dir;
-    size_t raw_size;
-    
-    raw_size = cluster_chain_get_len(fs, WORDS_TO_LONG(entry->high_cluster, entry->low_cluster)) * fs->volume->cluster_sizeb;
-
-    dir = kalloc(sizeof(*dir));
-    if (dir == NULL) {
-        puts("Malloc error: not enough space to allocate directory");
-        return NULL;
-    }
-
-    // Alloco il vettore di entry della directory
-    dir->num_entries = raw_size / sizeof(*entry);
-    dir->entries = entry_array_create(dir->num_entries);
-    if (!dir->entries) {
-        kfree(dir);
-        return NULL;
-    }
-
-    // Apro la directory come file
-    entry->size = raw_size;
-    dir->ident = file_open(fs, entry);
-    if (dir->ident == NULL) {
-        entry_array_destroy(dir->entries, dir->num_entries);
-        kfree(dir);
-        return NULL;
-    }
-
-    return dir;
-}
-
-uint8_t dir_entry_create(fat_fs_t *fs, dir_t *dir, entry_t *entry)
-{
-    size_t offset = 0;
-    uint8_t entry_tag;
-
-    while (offset < dir->ident->entry->size) {
-        entry_tag = file_readb(dir->ident, fs, offset);
-        if (entry_tag == 0 || entry_tag == (uint8_t) INVALID_ENTRY) {
-            if (file_write(dir->ident, fs, offset, (uint8_t *) entry, sizeof(*entry)) != sizeof(*entry))
-                return EXIT_FAILURE;
-            return EXIT_SUCCESS;
-        }   
-        offset += sizeof(entry_t);
-    }
-
-    /* Directory full: append a zeroed cluster and use its first slot */
-    {
-        size_t csz = fs->volume->cluster_sizeb;
-        uint8_t *zero = kcalloc(1, csz);
-        size_t n;
-
-        if (zero == NULL)
-            return EXIT_FAILURE;
-        offset = dir->ident->entry->size;
-        n = file_write_buf(dir->ident, fs, offset, zero, csz);
-        kfree(zero);
-        if (n != csz)
-            return EXIT_FAILURE;
-        if (file_write_buf(dir->ident, fs, offset, (uint8_t *) entry, sizeof(*entry)) != sizeof(*entry))
-            return EXIT_FAILURE;
-    }
-
-    return EXIT_SUCCESS;
-}
-
-void dir_entry_override(fat_fs_t *fs, dir_t *dir, char *short_name, entry_t *entry)
-{
-    size_t offset = 0;
-    entry_t *curr_entry;
-
-    while (offset < dir->ident->entry->size) {
-        curr_entry = (entry_t *) file_read(dir->ident, fs, offset, sizeof(*curr_entry));
-        if (curr_entry == NULL)
-            return;
-
-        if (!strncmp(curr_entry->short_name, short_name, SHORT_NAME_LEN)) {
-            file_write(dir->ident, fs, offset, (uint8_t *) entry, sizeof(*entry));
-            kfree(curr_entry);
-            return;
-        }
-
-        offset += sizeof(entry_t);
-        kfree(curr_entry);
-    }
-
-    return;
-}
-
-entry_t *dir_read_entry(fat_fs_t *fs, dir_t *dir, size_t offset)
-{
-    uint8_t *raw_entry;
-    entry_t *ret;
-
-    ret = kcalloc(1, sizeof(*ret));
-    raw_entry = file_read(dir->ident, fs, offset, sizeof(*ret));
-    strncpy(ret->short_name, (char *) raw_entry, SHORT_NAME_LEN);
-    ret->attr = raw_entry[ATTR_OFFSET];
-    ret->low_cluster = BYTES_TO_WORD(raw_entry, LOW_CLUSTER_OFFSET);
-    ret->ctime = BYTES_TO_LONG(raw_entry, CTIME_OFFSET);
-    ret->atime = BYTES_TO_LONG(raw_entry, ATIME_OFFSET);
-    ret->high_cluster = BYTES_TO_LONG(raw_entry, HIGH_CLUSTER_OFFSET);
-    ret->mtime = BYTES_TO_LONG(raw_entry, MTIME_OFFSET);
-    ret->size = BYTES_TO_LONG(raw_entry, SIZE_OFFSET);
-
-    kfree(raw_entry);
-    return ret;
-}
-
-void dir_scan(fat_fs_t *fs, dir_t *dir)
-{
-    size_t offset = 0;
-    size_t i = 0;
-    uint8_t entry_attr;
-    entry_t *temp_entry;
-
-    /* The directory may have been changed through another dir_t, drop the stale clusters */
-    cache_invalidate(dir->ident->cache, fs);
-
-    for (; offset < dir->ident->entry->size && i < dir->num_entries;) {
-        entry_attr = file_readb(dir->ident, fs, offset + ATTR_OFFSET);
-        if (entry_attr != 0 && entry_attr != LFN_ATTR) {
-            temp_entry = dir_read_entry(fs, dir, offset);
-            if (temp_entry->short_name[0] != INVALID_ENTRY && temp_entry->short_name[0] != '\0') {
-                if (dir->entries[i] != NULL)
-                    kfree(dir->entries[i]);
-                dir->entries[i++] = temp_entry;
-            }
-            else 
-                kfree(temp_entry);
-        }
-        offset += sizeof(entry_t);
-    }
-
-    /* Entries left over from a previous scan (e.g. deleted files) */
-    for (; i < dir->num_entries; i++) {
-        if (dir->entries[i] != NULL)
-            kfree(dir->entries[i]);
-        dir->entries[i] = NULL;
-    }
-}
-
-int strcmp_insensitive(char *a, char *b)
-{
-    while (*a && TOLOWER(*a) == TOLOWER(*b)) {
-        a++;
-        b++;
-    }
-
-    return TOLOWER(*a) - TOLOWER(*b);
-}
-
-int compare_short_name(char* name, char* str) {
-    int i;
-    char short_name_str[12];
-
-    struct short_name *short_name = (struct short_name *) name;
-
-    for (i = 0; i < 8 && short_name->name[i] != ' '; i++) {
-        short_name_str[i] = short_name->name[i];
-    }
-
-    // Se c'è un'estensione, aggiungila con un '.'
-    if (short_name->ext[0] != ' ') {
-        short_name_str[i++] = '.';
-        int j;
-        for (j = 0; j < 3 && short_name->ext[j] != ' '; j++, i++) {
-            short_name_str[i] = short_name->ext[j];
-        }
-    }
-
-    // Aggiungi il terminatore di stringa
-    short_name_str[i] = '\0';
-
-    // Confronta la stringa temporanea con la stringa passata come argomento
-    return strcmp_insensitive(short_name_str, str);
-}
-
-entry_t *dir_search(dir_t *dir, char *name)
-{
-    size_t i = 0;
-    entry_t *ret;
-
-    do {
-        if(dir->entries[i] != NULL &&
-            !compare_short_name(dir->entries[i]->short_name, name)) {
-            ret = kalloc(sizeof(*ret));
-            if (ret == NULL)
-                return NULL;
-            memcpy(ret, dir->entries[i], sizeof(*ret));
-            return ret;
-        }
-    } while(++i < dir->num_entries);
-
-    return NULL;
-}
-
-entry_t *dir_search_path(fat_fs_t *fs, dir_t *dir, char *path)
-{
-    char filename[12];
-    dir_t *curr_dir = dir;
-    size_t i = 0;
-    entry_t *entry = NULL;
-    entry_t *ret = NULL;
-
-    // Get filename
-    while (*path != '/' && i < 11 && *path) {
-        filename[i++] = *path++;
-    }
-    filename[i] = '\0';
-
-    entry = dir_search(curr_dir, filename);
-    if (entry == NULL)
-        return NULL;
-    
-    if (*path == '/') {
-        curr_dir = dir_init(fs, entry);
-        if (curr_dir == NULL) {
-            kfree(entry);
-            return NULL;
-        }
-        // Compie la ricerca
-        dir_scan(fs, curr_dir);
-        ret = dir_search_path(fs, curr_dir, ++path);
-    
-        dir_close(fs, curr_dir);
-        kfree(entry);
-        if (ret == NULL)
-            return NULL;
-    } else if (*path == '\0') { /* caso base */
-        return entry;
-    } else {
-        kfree(entry);
-    }
-
-    return ret;
-}
-
-dir_t *dir_open_path(fat_fs_t *fs, char *path)
-{
-    dir_t *starting_dir;
-    entry_t *entry_dir;
-    dir_t *dir;
-
-    if (*path == '/') {
-        starting_dir = fs->root_dir;
-        if(*++path == '\0') {
-            dir = dir_init(fs, fs->root_dir->ident->entry);
-            return dir;
-        }
-    }
-    // Non supportiamo la path relativa
-    else
-        return NULL;
-
-    dir_scan(fs, starting_dir);
-    entry_dir = dir_search_path(fs, starting_dir, path);
-    if (entry_dir == NULL)
-        return NULL;
-    if (entry_dir->attr != DIR_ATTR) {
-        kfree(entry_dir);
-        return NULL;
-    }
-
-    /* dir_init copies the entry */
-    dir = dir_init(fs, entry_dir);
-    kfree(entry_dir);
-
-    return dir;
-}
-
-void dir_close(fat_fs_t *fs, dir_t *dir)
-{
-    entry_array_destroy(dir->entries, dir->num_entries);
-    file_close(fs, dir->ident);
-    kfree(dir);
-}
-/* Fills a "." or ".." entry pointing to cluster (0 means the root directory) */
-static void dir_dot_entry(entry_t *entry, char *name, uint32_t cluster)
-{
-    memset(entry->short_name, ' ', SHORT_NAME_LEN);
-    memcpy(entry->short_name, name, strlen(name));
-    entry->attr = DIR_ATTR;
-    entry->low_cluster = cluster & 0xFFFF;
-    entry->high_cluster = cluster >> 16;
-}
-
-/* Creates the empty directory dirname (8.3) inside the directory at path */
-uint8_t dir_create(fat_fs_t *fs, char *path, char *dirname)
-{
-    dir_t *parent;
-    entry_t *entry;
-    uint8_t *buffer;
-    uint32_t cluster, parent_cluster;
-    uint8_t status;
-
-    parent = dir_open_path(fs, path);
-    if (parent == NULL)
-        return EXIT_FAILURE;
-    dir_scan(fs, parent);
-    if ((entry = dir_search(parent, dirname)) != NULL) {
-        kfree(entry);
-        dir_close(fs, parent);
-        return EXIT_FAILURE;
-    }
-
-    buffer = kcalloc(1, fs->volume->cluster_sizeb);
-    entry = file_entry_create(dirname, 0);
-    cluster = fat_table_alloc_cluster(fs, EOC1);
-    if (buffer == NULL || entry == NULL || cluster == CLUSTER_ALLOC_ERR) {
-        status = EXIT_FAILURE;
-        goto out;
-    }
-
-    /* ".." of a directory in the root points to cluster 0 */
-    parent_cluster = parent->ident->cluster == fs->info.root_cluster ? 0 : parent->ident->cluster;
-    dir_dot_entry((entry_t *) buffer, ".", cluster);
-    dir_dot_entry((entry_t *) buffer + 1, "..", parent_cluster);
-    status = write_cluster(fs, cluster, buffer);
-
-    if (status == EXIT_SUCCESS) {
-        entry->attr = DIR_ATTR;
-        entry->low_cluster = cluster & 0xFFFF;
-        entry->high_cluster = cluster >> 16;
-        status = dir_entry_create(fs, parent, entry);
-    }
-
-out:
-    if (status && cluster != CLUSTER_ALLOC_ERR)
-        cluster_chain_free(fs, cluster);
-    if (buffer != NULL)
-        kfree(buffer);
-    if (entry != NULL)
-        kfree(entry);
-    dir_close(fs, parent);
-    fat_fs_sync(fs);
-
-    return status;
-}
-
-/* Whether a scanned directory has nothing but "." and ".." */
-int dir_is_empty(dir_t *dir)
-{
-    for (size_t i = 0; i < dir->num_entries; i++)
-        if (dir->entries[i] != NULL && dir->entries[i]->short_name[0] != '.')
+    if (alen != blen)
+        return 0;
+    for (int i = 0; i < alen; i++)
+        if (fold(a[i]) != fold(b[i]))
             return 0;
 
     return 1;
 }
 
-/* Deletes the empty directory at path (not the root) */
-uint8_t dir_delete(fat_fs_t *fs, char *path)
+int fat_slot_read(struct fat_fs *fs, struct fat_node *dir, uint32_t slot, struct fat_dirent *de)
 {
-    dir_t *dir, *parent;
-    entry_t *dummy_entry;
-    char *parent_path;
-    uint8_t status = EXIT_FAILURE;
+    uint32_t lba, off;
+    struct buf *b;
+    int err = fat_slot_pos(fs, dir, slot, &lba, &off);
 
-    if (path[0] != '/' || path[1] == '\0')
-        return EXIT_FAILURE;
-    dir = dir_open_path(fs, path);
-    if (dir == NULL)
-        return EXIT_FAILURE;
-    dir_scan(fs, dir);
+    if (err)
+        return err;
+    b = bread(fs->bc, lba);
+    if (b == NULL)
+        return -EIO;
+    memcpy(de, b->data + off, FAT_SLOT_SIZE);
+    brelse(b);
 
-    parent_path = strdup(path);
-    dummy_entry = kcalloc(1, sizeof(*dummy_entry));
-    if (!dir_is_empty(dir) || parent_path == NULL || dummy_entry == NULL)
-        goto out;
-    rstrip_path(parent_path);
-    parent = dir_open_path(fs, parent_path);
-    if (parent == NULL)
-        goto out;
+    return 0;
+}
 
-    /* Deleted entries are marked by their first byte */
-    dummy_entry->short_name[0] = INVALID_ENTRY;
-    dir_scan(fs, parent);
-    dir_entry_override(fs, parent, dir->ident->entry->short_name, dummy_entry);
-    dir_close(fs, parent);
-    cluster_chain_free(fs, dir->ident->cluster);
-    fat_fs_sync(fs);
-    status = EXIT_SUCCESS;
+static int slot_write_raw(struct fat_fs *fs, struct fat_node *dir, uint32_t slot, const void *raw)
+{
+    uint32_t lba, off;
+    struct buf *b;
+    int err = fat_slot_pos(fs, dir, slot, &lba, &off);
 
-out:
-    if (parent_path != NULL)
-        kfree(parent_path);
-    if (dummy_entry != NULL)
-        kfree(dummy_entry);
-    dir_close(fs, dir);
+    if (err)
+        return err;
+    b = bread(fs->bc, lba);
+    if (b == NULL)
+        return -EIO;
+    memcpy(b->data + off, raw, FAT_SLOT_SIZE);
+    bdirty(fs->bc, b);
+    brelse(b);
 
-    return status;
+    return 0;
+}
+
+int fat_slot_write(struct fat_fs *fs, struct fat_node *dir, uint32_t slot, const struct fat_dirent *de)
+{
+    return slot_write_raw(fs, dir, slot, de);
+}
+
+struct lfn_state {
+    uint16_t chars[20 * FAT_LFN_CHARS];
+    int next_ord;       /* part expected next (0: no sequence) */
+    int total;
+    uint8_t sum;
+};
+
+int fat_dir_scan(struct fat_fs *fs, struct fat_node *dir, uint32_t start, int dots,
+                 fat_scan_fn fn, void *ctx)
+{
+    struct fat_found *e = kalloc(sizeof(*e));
+    struct lfn_state *st = kcalloc(1, sizeof(*st));
+    int ret = 0;
+
+    if (e == NULL || st == NULL) {
+        kfree(e);
+        kfree(st);
+        return -ENOMEM;
+    }
+    for (uint32_t slot = start; slot < DIR_SLOTS_MAX; slot++) {
+        uint8_t ent[FAT_SLOT_SIZE];
+        uint8_t attr;
+        int err = fat_slot_read(fs, dir, slot, (struct fat_dirent *) ent);
+
+        if (err == -ENOENT)
+            break;
+        if (err) {
+            ret = err;
+            break;
+        }
+        if (ent[0] == 0x00)
+            break;
+        if (ent[0] == FAT_DELETED) {
+            st->next_ord = 0;
+            continue;
+        }
+        attr = ent[11];
+        if ((attr & 0x3F) == FAT_ATTR_LFN) {
+            int ord = ent[0] & 0x1F;
+
+            if (ent[0] & FAT_LFN_LAST) {
+                if (ord == 0 || ord > 20) {
+                    st->next_ord = 0;
+                    continue;
+                }
+                st->total = ord;
+                st->sum = ent[13];
+            } else if (st->next_ord <= 1 || ord != st->next_ord - 1 || ent[13] != st->sum) {
+                st->next_ord = 0;
+                continue;
+            }
+            st->next_ord = ord;
+            for (int i = 0; i < FAT_LFN_CHARS; i++)
+                st->chars[(ord - 1) * FAT_LFN_CHARS + i] =
+                    (uint16_t) (ent[lfn_offsets[i]] | (ent[lfn_offsets[i] + 1] << 8));
+            continue;
+        }
+        if ((attr & FAT_ATTR_VOLUME) || (!dots && ent[0] == '.')) {
+            st->next_ord = 0;
+            continue;
+        }
+
+        memcpy(&e->de, ent, sizeof(e->de));
+        e->slot = slot;
+        e->nslots = 0;
+        if (st->next_ord == 1 && lfn_checksum(ent) == st->sum) {
+            int len = st->total * FAT_LFN_CHARS;
+
+            for (int i = 0; i < len; i++) {
+                if (st->chars[i] == 0) {
+                    len = i;
+                    break;
+                }
+            }
+            if (len > 0 && len <= FAT_LFN_MAX) {
+                memcpy(e->name, st->chars, (size_t) len * 2);
+                e->name_len = len;
+                e->nslots = (uint32_t) st->total;
+            }
+        }
+        if (e->nslots == 0)
+            e->name_len = short_to_utf16(&e->de, e->name);
+        st->next_ord = 0;
+        if (fn(fs, e, ctx)) {
+            ret = 1;
+            break;
+        }
+    }
+    kfree(e);
+    kfree(st);
+
+    return ret;
+}
+
+struct find_ctx {
+    uint16_t *query;
+    int qlen;
+    uint32_t cluster;
+    struct fat_found *out;
+};
+
+static int find_name_fn(struct fat_fs *fs, struct fat_found *e, void *ctx)
+{
+    struct find_ctx *c = ctx;
+    uint16_t alias[13];
+    int alen;
+
+    (void) fs;
+    if (!names_equal(e->name, e->name_len, c->query, c->qlen)) {
+        /* The short alias of a long name matches too */
+        if (e->nslots == 0)
+            return 0;
+        alen = short_to_utf16(&e->de, alias);
+        if (!names_equal(alias, alen, c->query, c->qlen))
+            return 0;
+    }
+    *c->out = *e;
+
+    return 1;
+}
+
+int fat_dir_find(struct fat_fs *fs, struct fat_node *dir, const char *name, struct fat_found *e)
+{
+    uint16_t *query = kalloc((FAT_LFN_MAX + 1) * sizeof(uint16_t));
+    struct find_ctx ctx = { query, 0, 0, e };
+    int err;
+
+    if (query == NULL)
+        return -ENOMEM;
+    ctx.qlen = fat_name_to_utf16(name, query);
+    if (ctx.qlen < 0) {
+        kfree(query);
+        return ctx.qlen == -ENAMETOOLONG ? -ENAMETOOLONG : -ENOENT;
+    }
+    err = fat_dir_scan(fs, dir, 0, 0, find_name_fn, &ctx);
+    kfree(query);
+    if (err < 0)
+        return err;
+
+    return err == 1 ? 0 : -ENOENT;
+}
+
+static int find_cluster_fn(struct fat_fs *fs, struct fat_found *e, void *ctx)
+{
+    struct find_ctx *c = ctx;
+
+    (void) fs;
+    if (!(e->de.attr & FAT_ATTR_DIR) || fat_entry_cluster(&e->de) != c->cluster)
+        return 0;
+    *c->out = *e;
+
+    return 1;
+}
+
+int fat_dir_find_cluster(struct fat_fs *fs, struct fat_node *dir, uint32_t cluster, struct fat_found *e)
+{
+    struct find_ctx ctx = { NULL, 0, cluster, e };
+    int err = fat_dir_scan(fs, dir, 0, 0, find_cluster_fn, &ctx);
+
+    if (err < 0)
+        return err;
+
+    return err == 1 ? 0 : -ENOENT;
+}
+
+static int any_fn(struct fat_fs *fs, struct fat_found *e, void *ctx)
+{
+    (void) fs;
+    (void) e;
+    (void) ctx;
+    return 1;
+}
+
+int fat_dir_empty(struct fat_fs *fs, struct fat_node *dir)
+{
+    int err = fat_dir_scan(fs, dir, 0, 0, any_fn, NULL);
+
+    return err < 0 ? err : !err;
+}
+
+/* ---- creating entries ---- */
+
+static int short_char_valid(uint16_t c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           (c < 0x80 && c > 0x20 && strchr("!#$%&'()-@^_`{}~", c) != NULL);
+}
+
+static uint16_t upper(uint16_t c)
+{
+    return c >= 'a' && c <= 'z' ? (uint16_t) (c - 32) : c;
+}
+
+/* Whether name is a plain 8.3 name in one case per part: short entry only */
+static int exact_short(const uint16_t *u, int len, uint8_t *name11, uint8_t *ntres)
+{
+    int dot = -1, base_case = 0, ext_case = 0;
+
+    for (int i = 0; i < len; i++) {
+        if (u[i] == '.') {
+            if (dot >= 0)
+                return 0;
+            dot = i;
+        }
+    }
+    if (dot == 0 || len == 0 || dot == len - 1)
+        return 0;
+    if ((dot < 0 ? len : dot) > 8 || (dot >= 0 && len - dot - 1 > 3))
+        return 0;
+    memset(name11, ' ', 11);
+    *ntres = 0;
+    for (int i = 0, j = 0; i < len; i++) {
+        uint16_t c = u[i];
+        int is_ext = dot >= 0 && i > dot;
+        int *cs = is_ext ? &ext_case : &base_case;
+
+        if (i == dot) {
+            j = 8;
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') {
+            if (*cs == 1)
+                return 0;
+            *cs = 2;
+        } else if (c >= 'A' && c <= 'Z') {
+            if (*cs == 2)
+                return 0;
+            *cs = 1;
+        }
+        if (!short_char_valid(upper(c)))
+            return 0;
+        name11[j++] = (uint8_t) upper(c);
+    }
+    if (base_case == 2)
+        *ntres |= FAT_NT_LOWER_BASE;
+    if (ext_case == 2)
+        *ntres |= FAT_NT_LOWER_EXT;
+
+    return 1;
+}
+
+struct alias_ctx {
+    uint8_t base[8];
+    int blen;
+    uint8_t ext[3];             /* blank padded */
+    int plain_taken;
+    uint8_t *used;              /* bitmap of the taken ~N */
+};
+
+static int ndigits(uint32_t n)
+{
+    int d = 1;
+
+    while (n >= 10) {
+        n /= 10;
+        d++;
+    }
+
+    return d;
+}
+
+static int alias_fn(struct fat_fs *fs, struct fat_found *e, void *ctx)
+{
+    struct alias_ctx *a = ctx;
+    const uint8_t *nm = e->de.name;
+    int tilde = -1;
+    uint32_t num = 0;
+
+    (void) fs;
+    if (memcmp(nm + 8, a->ext, 3) != 0)
+        return 0;
+    if (a->blen <= 8 && memcmp(nm, a->base, (size_t) a->blen) == 0) {
+        int i;
+
+        for (i = a->blen; i < 8 && nm[i] == ' '; i++)
+            ;
+        if (i == 8)
+            a->plain_taken = 1;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (nm[i] == '~') {
+            tilde = i;
+            break;
+        }
+    }
+    if (tilde <= 0)
+        return 0;
+    for (int i = tilde + 1; i < 8 && nm[i] != ' '; i++) {
+        if (nm[i] < '0' || nm[i] > '9')
+            return 0;
+        num = num * 10 + (uint32_t) (nm[i] - '0');
+        if (num > ALIAS_MAX)
+            return 0;
+    }
+    if (num == 0 || tilde != MIN(a->blen, 7 - ndigits(num)) || memcmp(nm, a->base, (size_t) tilde) != 0)
+        return 0;
+    a->used[num / 8] |= (uint8_t) (1 << (num % 8));
+
+    return 0;
+}
+
+/* Short alias for a long name, unique in dir */
+static int make_alias(struct fat_fs *fs, struct fat_node *dir, const uint16_t *u, int len, uint8_t *name11)
+{
+    struct alias_ctx a;
+    int start = 0, dot = -1, lossy = 0, err;
+    uint32_t num;
+
+    memset(&a, 0, sizeof(a));
+    memset(a.ext, ' ', 3);
+    while (start < len && (u[start] == '.' || u[start] == ' '))
+        start++;
+    for (int i = len - 1; i > start; i--) {
+        if (u[i] == '.') {
+            dot = i;
+            break;
+        }
+    }
+    for (int i = start; i < (dot >= 0 ? dot : len); i++) {
+        uint16_t c = upper(u[i]);
+
+        if (c == ' ' || c == '.') {
+            lossy = 1;
+            continue;
+        }
+        if (!short_char_valid(c)) {
+            c = '_';
+            lossy = 1;
+        }
+        if (a.blen == 8) {
+            lossy = 1;
+            break;
+        }
+        a.base[a.blen++] = (uint8_t) c;
+    }
+    if (dot >= 0) {
+        int elen = 0;
+
+        for (int i = dot + 1; i < len; i++) {
+            uint16_t c = upper(u[i]);
+
+            if (c == ' ' || c == '.') {
+                lossy = 1;
+                continue;
+            }
+            if (!short_char_valid(c)) {
+                c = '_';
+                lossy = 1;
+            }
+            if (elen == 3) {
+                lossy = 1;
+                break;
+            }
+            a.ext[elen++] = (uint8_t) c;
+        }
+    }
+    if (a.blen == 0) {
+        a.base[0] = '_';
+        a.blen = 1;
+        lossy = 1;
+    }
+
+    a.used = kcalloc(1, ALIAS_MAX / 8 + 1);
+    if (a.used == NULL)
+        return -ENOMEM;
+    err = fat_dir_scan(fs, dir, 0, 1, alias_fn, &a);
+    if (err < 0) {
+        kfree(a.used);
+        return err;
+    }
+
+    memset(name11, ' ', 11);
+    memcpy(name11 + 8, a.ext, 3);
+    if (!lossy && !a.plain_taken) {
+        memcpy(name11, a.base, (size_t) a.blen);
+        kfree(a.used);
+        return 0;
+    }
+    for (num = 1; num <= ALIAS_MAX; num++)
+        if (!(a.used[num / 8] & (1 << (num % 8))))
+            break;
+    kfree(a.used);
+    if (num > ALIAS_MAX)
+        return -ENOSPC;
+    {
+        int d = ndigits(num), keep = MIN(a.blen, 7 - d);
+        uint32_t n = num;
+
+        memcpy(name11, a.base, (size_t) keep);
+        name11[keep] = '~';
+        for (int i = keep + d; i > keep; i--) {
+            name11[i] = (uint8_t) ('0' + n % 10);
+            n /= 10;
+        }
+    }
+
+    return 0;
+}
+
+/* First slot of a run of count free slots, growing the directory if needed */
+static int find_free_run(struct fat_fs *fs, struct fat_node *dir, uint32_t count, uint32_t *out)
+{
+    uint32_t per_cluster = fs->cbytes / FAT_SLOT_SIZE;
+    uint32_t run_start = 0, run = 0;
+
+    for (uint32_t slot = 0; slot < DIR_SLOTS_MAX; slot++) {
+        struct fat_dirent de;
+        int err = fat_slot_read(fs, dir, slot, &de);
+
+        if (err == -ENOENT) {
+            /* Past the last cluster: append a zeroed one */
+            err = fat_node_reserve(fs, dir, (slot / per_cluster + 1) * fs->cbytes);
+            if (err)
+                return err;
+            err = fat_slot_read(fs, dir, slot, &de);
+        }
+        if (err)
+            return err;
+        if (de.name[0] == 0x00 || de.name[0] == FAT_DELETED) {
+            if (run == 0)
+                run_start = slot;
+            if (++run == count) {
+                *out = run_start;
+                return 0;
+            }
+        } else {
+            run = 0;
+        }
+    }
+
+    return -ENOSPC;
+}
+
+int fat_dir_add(struct fat_fs *fs, struct fat_node *dir, const char *name, struct fat_dirent *de,
+                uint32_t *slot, uint32_t *nslots)
+{
+    uint16_t *u = kalloc((FAT_LFN_MAX + FAT_LFN_CHARS) * sizeof(uint16_t));
+    uint32_t count, first = 0;
+    uint8_t sum;
+    int len, err;
+
+    if (u == NULL)
+        return -ENOMEM;
+    len = fat_name_to_utf16(name, u);
+    if (len < 0) {
+        kfree(u);
+        return len;
+    }
+    if (exact_short(u, len, de->name, &de->ntres)) {
+        count = 1;
+    } else {
+        de->ntres = 0;
+        err = make_alias(fs, dir, u, len, de->name);
+        if (err) {
+            kfree(u);
+            return err;
+        }
+        count = (uint32_t) (len + FAT_LFN_CHARS - 1) / FAT_LFN_CHARS + 1;
+    }
+    if (de->name[0] == FAT_DELETED)
+        de->name[0] = 0x05;
+
+    err = find_free_run(fs, dir, count, &first);
+    if (err) {
+        kfree(u);
+        return err;
+    }
+    sum = lfn_checksum(de->name);
+    /* Long name parts, the last one first */
+    for (uint32_t i = 0; i + 1 < count && !err; i++) {
+        uint8_t raw[FAT_SLOT_SIZE];
+        uint32_t part = count - 1 - i;      /* 1-based */
+
+        memset(raw, 0, sizeof(raw));
+        raw[0] = (uint8_t) (part | (i == 0 ? FAT_LFN_LAST : 0));
+        raw[11] = FAT_ATTR_LFN;
+        raw[13] = sum;
+        for (int k = 0; k < FAT_LFN_CHARS; k++) {
+            int pos = (int) (part - 1) * FAT_LFN_CHARS + k;
+            uint16_t c = pos < len ? u[pos] : pos == len ? 0x0000 : 0xFFFF;
+
+            raw[lfn_offsets[k]] = (uint8_t) c;
+            raw[lfn_offsets[k] + 1] = (uint8_t) (c >> 8);
+        }
+        err = slot_write_raw(fs, dir, first + i, raw);
+    }
+    if (!err)
+        err = fat_slot_write(fs, dir, first + count - 1, de);
+    kfree(u);
+    if (err)
+        return err;
+    *slot = first + count - 1;
+    *nslots = count - 1;
+
+    return 0;
+}
+
+int fat_dir_remove(struct fat_fs *fs, struct fat_node *dir, uint32_t slot, uint32_t nslots)
+{
+    for (uint32_t s = slot - nslots; s <= slot; s++) {
+        struct fat_dirent de;
+        int err = fat_slot_read(fs, dir, s, &de);
+
+        if (err)
+            return err;
+        de.name[0] = FAT_DELETED;
+        err = fat_slot_write(fs, dir, s, &de);
+        if (err)
+            return err;
+    }
+
+    return 0;
 }

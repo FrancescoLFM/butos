@@ -242,7 +242,6 @@ static int build_stack(struct mm *mm, struct strvec *argv, struct strvec *envp,
 
 static int exec_image(struct process *p, const char *path, struct strvec *argv, struct strvec *envp, int depth)
 {
-    char abs[PATH_MAX];
     char line[SHEBANG_MAX];
     Elf32_Ehdr eh;
     Elf32_Phdr ph[PHNUM_MAX];
@@ -256,15 +255,13 @@ static int exec_image(struct process *p, const char *path, struct strvec *argv, 
     ssize_t r;
     int err;
 
-    if (path_resolve(p->cwd, path, abs, sizeof(abs)))
-        return path[0] == '\0' ? -ENOENT : -ENAMETOOLONG;
-    err = vfs_open(abs, O_RDONLY, 0, &f);
+    err = vfs_open(path, O_RDONLY, 0, &f);
     if (err)
         return err;
     err = f->ops->stat(f, &st);
     if (err)
         goto out;
-    if (!S_ISREG(st.st_mode)) {
+    if (!S_ISREG(st.st_mode) || !(st.st_mode & 0111)) {
         err = -EACCES;
         goto out;
     }

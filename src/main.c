@@ -12,7 +12,6 @@
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <fs/vfs.h>
-#include <drivers/vga.h>
 #include <drivers/console.h>
 #include <drivers/keyboard.h>
 #include <drivers/serial.h>
@@ -33,8 +32,6 @@ void kmain(void)
     idt_init();
     serial_init();
     console_init();
-    vga_open();
-    vga_clear(BLACK);
 
     mem = cmos_memory_size();
     vmm_init(mem);
@@ -52,7 +49,7 @@ void kmain(void)
     serial_enable_input();
     irq_enable();
 
-    err = vfs_mount_root();
+    err = vfs_init();
     if (err)
         panic("can't mount the root filesystem (error %d)", -err);
     proc_start_init(INIT_PATH);

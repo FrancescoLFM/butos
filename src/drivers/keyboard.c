@@ -10,7 +10,6 @@
 #define RELEASED(SCAN)            ((SCAN) | RELEASED_KEY)
 #define UNRELEASED(SCAN)          ((SCAN) & ~RELEASED_KEY)
 
-#define IN_ARRAY(ELEM, ARRAY)  (memchr((ARRAY), (ELEM), sizeof(ARRAY)) != NULL)
 
 #ifndef KEYMAP_DEFAULT
 #define KEYMAP_DEFAULT  "it"
@@ -25,6 +24,8 @@ static int caps_lock = 0;
 trigger_t extended = 0;
 /* Either control key is held: letters become control characters (Ctrl+D is 0x04) */
 static int control_held = 0;
+/* Left Alt: the key is sent after an ESC */
+static int alt_held = 0;
 
 int keyboard_set_layout(const char *name)
 {
@@ -60,21 +61,50 @@ void keyboard_list_layouts(char *buf, size_t size)
     }
 }
 
-/* Arrow keys reach the console as VT100 sequences */
-static void keyboard_arrow(uint8_t scan)
+static void send(const char *seq)
 {
-    char code;
+    while (*seq)
+        console_input(*seq++);
+}
 
+/* Function keys of the keyboard (not extended): F1-F12 as xterm sequences */
+static const char *function_key(uint8_t scan)
+{
     switch (scan) {
-    case UP_ARROW_KEY:      code = 'A'; break;
-    case DOWN_ARROW_KEY:    code = 'B'; break;
-    case RIGHT_ARROW_KEY:   code = 'C'; break;
-    case LEFT_ARROW_KEY:    code = 'D'; break;
-    default:                return;
+    case 0x3B: return "\033OP";
+    case 0x3C: return "\033OQ";
+    case 0x3D: return "\033OR";
+    case 0x3E: return "\033OS";
+    case 0x3F: return "\033[15~";
+    case 0x40: return "\033[17~";
+    case 0x41: return "\033[18~";
+    case 0x42: return "\033[19~";
+    case 0x43: return "\033[20~";
+    case 0x44: return "\033[21~";
+    case 0x57: return "\033[23~";
+    case 0x58: return "\033[24~";
+    default:   return NULL;
     }
-    console_input(0x1B);
-    console_input('[');
-    console_input(code);
+}
+
+/* Extended navigation keys as VT100 / xterm sequences */
+static const char *extended_key(uint8_t scan)
+{
+    switch (scan) {
+    case UP_ARROW_KEY:      return "\033[A";
+    case DOWN_ARROW_KEY:    return "\033[B";
+    case RIGHT_ARROW_KEY:   return "\033[C";
+    case LEFT_ARROW_KEY:    return "\033[D";
+    case HOME_KEY:          return "\033[H";
+    case END_KEY:           return "\033[F";
+    case INSERT_KEY:        return "\033[2~";
+    case DELETE_KEY:        return "\033[3~";
+    case PAGE_UP_KEY:       return "\033[5~";
+    case PAGE_DOWN_KEY:     return "\033[6~";
+    case KEYPAD_ENTER_KEY:  return "\r";
+    case KEYPAD_SLASH_KEY:  return "/";
+    default:                return NULL;
+    }
 }
 
 static
@@ -135,47 +165,79 @@ uint8_t keyboard_read_character(uint8_t scan)
     return current_keymap->std_table[scan];
 }
 
+/* Byte sent with Ctrl held: letters and @[\\]^_ become C0 codes, '?' is DEL */
+static int control_char(uint8_t c)
+{
+    if (c >= 'a' && c <= 'z')
+        return c & 0x1F;
+    if ((c >= '@' && c <= '_') || c == ' ')
+        return c == ' ' ? 0 : c & 0x1F;
+    if (c == '?')
+        return 0x7F;
+
+    return -1;
+}
+
 static void keyboard_handler(struct trapframe *regs)
 {
-    uint8_t scan;
-    char chr;
-    int ext;
+    uint8_t scan, key;
+    const char *seq;
+    int ext, c;
 
     (void) regs;    /* needed for irq */
 
-    static const uint8_t CTRL_SCANCODES[] = {
-        LEFT_SHIFT_KEY, RIGHT_SHIFT_KEY, CAPS_LOCK_KEY, LEFT_CONTROL_KEY,
-        ALT_KEY
-    };
-
-    static const uint8_t EXTENDED_CTRL_SCANCODES[] = {
-        RIGHT_CONTROL_KEY, MOD_KEY, ALTGR_KEY, UP_ARROW_KEY, RIGHT_ARROW_KEY,
-        LEFT_ARROW_KEY, DOWN_ARROW_KEY
-    };
-
     ext = trigger_is_set(&extended);
-
     scan = keyboard_get_scancode();
-    if (scan == EXTENDED_SCANCODE) {  /* extended */
-
+    if (scan == EXTENDED_SCANCODE) {
         trigger_set(&extended);
-
-    } else if ((!ext && IN_ARRAY(UNRELEASED(scan), CTRL_SCANCODES)) ||
-        (ext && IN_ARRAY(UNRELEASED(scan), EXTENDED_CTRL_SCANCODES))) {
-        /* special keys */
-        if (ext && !(scan & RELEASED_KEY))
-            keyboard_arrow(scan);
-        keyboard_modifier(scan, ext);
-
-    } else {  /* normal keys */
-
-        chr = keyboard_read_character(scan);
-        if (control_held && ((chr >= 'a' && chr <= 'z') || (chr >= 'A' && chr <= 'Z')))
-            chr &= 0x1F;
-        if (chr)
-            console_input(chr);
-        
+        return;
     }
+    key = UNRELEASED(scan);
+    if ((!ext && (key == LEFT_SHIFT_KEY || key == RIGHT_SHIFT_KEY || key == CAPS_LOCK_KEY ||
+                  key == LEFT_CONTROL_KEY || key == ALT_KEY)) ||
+        (ext && (key == RIGHT_CONTROL_KEY || key == ALTGR_KEY))) {
+        if (!ext && key == ALT_KEY)
+            alt_held = !(scan & RELEASED_KEY);
+        keyboard_modifier(scan, ext);
+        return;
+    }
+    if (scan & RELEASED_KEY)
+        return;
+    if (ext) {
+        seq = extended_key(key);
+        if (seq != NULL)
+            send(seq);
+        return;
+    }
+    seq = function_key(key);
+    if (seq != NULL) {
+        send(seq);
+        return;
+    }
+
+    c = keyboard_read_character(scan);
+    if (c == '\b')
+        c = 0x7F;               /* Backspace sends DEL, like every terminal */
+    if (control_held && c != 0) {
+        c = control_char((uint8_t) (c >= 'A' && c <= 'Z' ? c + 32 : c));
+        if (c < 0)
+            return;
+        if (c == 0) {
+            console_input(0);
+            return;
+        }
+    }
+    if (c == 0)
+        return;
+    if (alt_held)
+        console_input(0x1B);    /* Meta sends ESC first */
+    if (c >= 0x80) {
+        /* Layout tables are Latin-1: the terminal speaks UTF-8 */
+        console_input((char) (0xC0 | (c >> 6)));
+        console_input((char) (0x80 | (c & 0x3F)));
+        return;
+    }
+    console_input((char) c);
 }
 
 /**

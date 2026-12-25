@@ -5,7 +5,7 @@
  */
 #include "rt.h"
 
-#define FILE "/tmp/persist.dat"
+#define FILE "/test/persist.dat"
 #define SIZE 9000
 
 static char buf[SIZE + 1], expect[SIZE];
