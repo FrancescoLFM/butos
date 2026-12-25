@@ -9,6 +9,7 @@
 #include <mm/kheap.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
+#include <fs/vfs.h>
 #include <libs/string.h>
 #include <butos/errno.h>
 #include <butos/wait.h>
@@ -31,7 +32,6 @@ void proc_init(void)
     idle_process.fpu = idle_fpu;
     fpu_init_state(idle_fpu);
     strcpy(idle_process.name, "idle");
-    strcpy(idle_process.cwd, "/");
     current = &idle_process;
     proc_list = NULL;
     sched_init(&idle_process);
@@ -59,11 +59,6 @@ size_t proc_count(void)
         n++;
 
     return n;
-}
-
-const char *proc_cwd(void)
-{
-    return current != NULL ? current->cwd : "/";
 }
 
 static pid_t pid_alloc(void)
@@ -198,7 +193,6 @@ void proc_start_init(const char *path)
     if (p == NULL || p->pid != INIT_PID)
         panic("can't allocate the init process");
     p->pgid = p->sid = INIT_PID;
-    strcpy(p->cwd, "/");
     memset(p->tf, 0, sizeof(*p->tf));
 
     err = exec_kernel(p, path, argv, envp);
@@ -223,7 +217,7 @@ pid_t proc_fork(void)
     child->pgid = parent->pgid;
     child->sid = parent->sid;
     child->umask = parent->umask;
-    memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
+    vfs_proc_fork(child, parent);
     memcpy(child->sigactions, parent->sigactions, sizeof(child->sigactions));
     child->blocked = parent->blocked;
     memcpy(child->name, parent->name, sizeof(child->name));
@@ -257,6 +251,7 @@ void proc_exit(int status)
         panic("init exited (status 0x%x)", status);
 
     fd_close_all(p);
+    vfs_proc_exit(p);
     mm_activate(NULL);
     mm_destroy(p->mm);
     p->mm = NULL;
@@ -390,6 +385,7 @@ pid_t proc_setsid(void)
             return -EPERM;
     current->sid = current->pid;
     current->pgid = current->pid;
+    current->ctty = NULL;
 
     return current->sid;
 }

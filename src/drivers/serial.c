@@ -40,17 +40,30 @@ int serial_present(void)
     return serial_ok;
 }
 
-void serial_putc(char c)
+static void serial_out(char c)
 {
     int spin = 100000;
 
-    if (!serial_ok)
-        return;
-    if (c == '\n')
-        serial_putc('\r');
     while (!(inb(SERIAL_COM1 + LINE_STATUS) & LSR_THR_EMPTY) && --spin)
         ;
     outb(SERIAL_COM1 + DATA, (uint8_t) c);
+}
+
+void serial_putc(char c)
+{
+    if (!serial_ok)
+        return;
+    if (c == '\n')
+        serial_out('\r');
+    serial_out(c);
+}
+
+void serial_write(const char *buf, size_t n)
+{
+    if (!serial_ok)
+        return;
+    for (size_t i = 0; i < n; i++)
+        serial_out(buf[i]);
 }
 
 int serial_getc(void)
@@ -61,14 +74,14 @@ int serial_getc(void)
     return inb(SERIAL_COM1 + DATA);
 }
 
-/* COM1 (IRQ 4): received bytes are console input, DEL erases like backspace */
+/* COM1 (IRQ 4): received bytes go to a terminal as they are */
 static void serial_handler(struct trapframe *tf)
 {
     int c;
 
     (void) tf;
     while ((c = serial_getc()) >= 0)
-        console_input(c == 0x7F ? '\b' : (char) c);
+        console_serial_input((char) c);
 }
 
 void serial_enable_input(void)
