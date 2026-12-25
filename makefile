@@ -25,7 +25,6 @@ DBG    ?= gdb
 DBGSYM  = src/butos
 DBGSCR  = scripts/butos.gdb
 
-# programs/ is not built anymore: its programs are being ported to the libc (userland/)
 USERDIR = userland
 TESTDIR = tests
 
