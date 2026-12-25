@@ -1,0 +1,8 @@
+# Build products: keep only sources and makefiles
+*
+!*/
+!*.c
+!*.h
+!makefile
+!*.mk
+!.gitignore
