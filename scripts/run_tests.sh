@@ -10,6 +10,10 @@
 # Environment: FAT_LBA (from layout.mk, required), TIMEOUT (seconds, 300),
 # BOOTS (boots to run, 2: the second one checks what the first one wrote).
 set -u
+# The serial log is bytes, not text (the VT test writes malformed UTF-8):
+# tr and grep must not stop at an invalid sequence
+LC_ALL=C
+export LC_ALL
 
 : "${FAT_LBA:?FAT_LBA not set (run through make test)}"
 TIMEOUT=${TIMEOUT:-300}

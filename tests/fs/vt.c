@@ -117,6 +117,16 @@ int main(int argc, char **argv, char **envp)
     /* Unknown sequences are ignored */
     out("\033[123;456z\033(B\033[?1049h\033[?1049l");
     at(25, 1);
+    /* UTF-8: one cell per character (è, box drawing, a glyph CP437 lacks), C1 controls
+     * take none; a malformed sequence is one '?' and the byte that broke it still counts */
+    out("\033[12;1H\303\250\342\224\200\342\202\254");
+    at(12, 4);
+    out("\302\205");
+    at(12, 4);
+    out("\303x\200\377");
+    at(12, 8);
+    out("\342\224\033[5G");
+    at(12, 5);
 
     out("\033[2J\033[H");
     CHECK_EQ(sc3(ioctl, 0, TCSETSF, &saved), 0);

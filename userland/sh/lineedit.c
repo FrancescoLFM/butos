@@ -356,7 +356,47 @@ struct ed {
     struct str o;           /* output batch */
     char *kill;             /* kill buffer (Ctrl+Y) */
     int last_tab;
+    char u[4];              /* UTF-8 character being typed, inserted once complete */
+    int ulen, uneed;
 };
+
+/*
+ * The buffer holds UTF-8: positions stay on character boundaries (a continuation
+ * byte belongs to the character before it) and each character is one column.
+ */
+static int is_cont(char c)
+{
+    return ((unsigned char) c & 0xC0) == 0x80;
+}
+
+static size_t char_prev(const struct ed *e, size_t p)
+{
+    if (p > 0)
+        p--;
+    while (p > 0 && is_cont(e->b[p]))
+        p--;
+    return p;
+}
+
+static size_t char_next(const struct ed *e, size_t p)
+{
+    if (p < e->len)
+        p++;
+    while (p < e->len && is_cont(e->b[p]))
+        p++;
+    return p;
+}
+
+/* Columns taken by b[from, to) */
+static int width(const struct ed *e, size_t from, size_t to)
+{
+    int n = 0;
+
+    for (; from < to; from++)
+        if (!is_cont(e->b[from]))
+            n++;
+    return n;
+}
 
 static void ed_flush(struct ed *e)
 {
@@ -387,25 +427,27 @@ static void refresh(struct ed *e)
     int avail = e->cols - e->plen - 1;
     size_t shown;
 
+    int col;
+
     if (avail < 8)
         avail = 8;
+    /* Scroll so that the cursor is visible, then use the room left at the end */
     if (e->pos < e->off)
         e->off = e->pos;
-    if (e->pos > e->off + (size_t) avail)
-        e->off = e->pos - (size_t) avail;
-    if (e->off > 0 && e->len - e->off < (size_t) avail)
-        e->off = e->len > (size_t) avail ? e->len - (size_t) avail : 0;
-    if (e->off > e->pos)
-        e->off = e->pos;
-    shown = e->len - e->off;
-    if (shown > (size_t) avail)
-        shown = (size_t) avail;
+    while (width(e, e->off, e->pos) > avail)
+        e->off = char_next(e, e->off);
+    while (e->off > 0 && width(e, char_prev(e, e->off), e->len) <= avail)
+        e->off = char_prev(e, e->off);
+    shown = e->off;
+    for (col = 0; shown < e->len && col < avail; col++)
+        shown = char_next(e, shown);
     str_addc(&e->o, '\r');
     out_prompt_text(e, e->prompt);
-    str_addn(&e->o, e->b + e->off, shown);
+    str_addn(&e->o, e->b + e->off, shown - e->off);
     str_adds(&e->o, "\033[K\r");
-    if (e->plen + (int) (e->pos - e->off) > 0)
-        str_fmt(&e->o, "\033[%dC", e->plen + (int) (e->pos - e->off));
+    col = e->plen + width(e, e->off, e->pos);
+    if (col > 0)
+        str_fmt(&e->o, "\033[%dC", col);
     ed_flush(e);
 }
 
@@ -427,7 +469,7 @@ static void ed_insert(struct ed *e, const char *s, size_t n)
     memcpy(e->b + e->pos, s, n);
     e->len += n;
     e->pos += n;
-    fast = e->pos == e->len && e->plen + (int) (e->len - e->off) < e->cols - 1;
+    fast = e->pos == e->len && e->plen + width(e, e->off, e->len) < e->cols - 1;
     if (fast) {
         str_addn(&e->o, s, n);
         ed_flush(e);
@@ -835,6 +877,8 @@ char *lineedit_read(const char *prompt)
         int was_tab = e.last_tab;
 
         e.last_tab = 0;
+        if (e.uneed > 0 && !(k >= 0x80 && k < 0xC0))
+            e.uneed = 0;        /* a UTF-8 character cut short is dropped */
         if (k < 0) {
             /* read error / EOF on the terminal */
             if (e.len == 0)
@@ -871,16 +915,16 @@ char *lineedit_read(const char *prompt)
                 ed_flush(&e);
                 goto done;
             }
-            ed_delete(&e, e.pos, e.pos < e.len ? e.pos + 1 : e.pos, 0);
+            ed_delete(&e, e.pos, char_next(&e, e.pos), 0);
             break;
         case 127:
         case 8:     /* Backspace */
             if (e.pos > 0)
-                ed_delete(&e, e.pos - 1, e.pos, 0);
+                ed_delete(&e, char_prev(&e, e.pos), e.pos, 0);
             break;
         case K_DEL:
             if (e.pos < e.len)
-                ed_delete(&e, e.pos, e.pos + 1, 0);
+                ed_delete(&e, e.pos, char_next(&e, e.pos), 0);
             break;
         case 1:     /* Ctrl+A */
         case K_HOME:
@@ -895,14 +939,14 @@ char *lineedit_read(const char *prompt)
         case 2:     /* Ctrl+B */
         case K_LEFT:
             if (e.pos > 0) {
-                e.pos--;
+                e.pos = char_prev(&e, e.pos);
                 refresh(&e);
             }
             break;
         case 6:     /* Ctrl+F */
         case K_RIGHT:
             if (e.pos < e.len) {
-                e.pos++;
+                e.pos = char_next(&e, e.pos);
                 refresh(&e);
             }
             break;
@@ -952,14 +996,17 @@ char *lineedit_read(const char *prompt)
                 ed_insert(&e, e.kill, strlen(e.kill));
             break;
         case 20:    /* Ctrl+T */
+            /* Swaps the characters before and under the cursor (the last two at the end) */
             if (e.pos > 0 && e.len > 1) {
-                size_t p = e.pos == e.len ? e.pos - 1 : e.pos;
-                char t = e.b[p - 1];
+                size_t p = e.pos == e.len ? char_prev(&e, e.pos) : e.pos;
+                size_t q = char_prev(&e, p), r = char_next(&e, p);
+                char t[8];
 
-                if (p > 0) {
-                    e.b[p - 1] = e.b[p];
-                    e.b[p] = t;
-                    e.pos = p + 1;
+                if (p > 0 && p - q <= sizeof(t)) {
+                    memcpy(t, e.b + q, p - q);
+                    memmove(e.b + q, e.b + p, r - p);
+                    memcpy(e.b + q + (r - p), t, p - q);
+                    e.pos = r;
                     refresh(&e);
                 }
             }
@@ -997,7 +1044,17 @@ char *lineedit_read(const char *prompt)
             if (k >= 32 && k < 256 && k != 127) {
                 char c = (char) k;
 
-                ed_insert(&e, &c, 1);
+                if (e.uneed > 0 && is_cont(c)) {
+                    e.u[e.ulen++] = c;
+                    if (--e.uneed == 0)
+                        ed_insert(&e, e.u, (size_t) e.ulen);
+                } else if (k >= 0xC2 && k <= 0xF4) {
+                    e.u[0] = c;
+                    e.ulen = 1;
+                    e.uneed = k < 0xE0 ? 1 : k < 0xF0 ? 2 : 3;
+                } else {
+                    ed_insert(&e, &c, 1);
+                }
             }
             break;
         }

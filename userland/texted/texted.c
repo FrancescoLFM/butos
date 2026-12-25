@@ -57,9 +57,16 @@ struct editor {
     int ncut;
     int last_was_cut;
     char *query;            /* last search */
+    int utf_pending;        /* bytes still due of the UTF-8 character being typed */
 };
 
 static struct editor E;
+
+/*
+ * Lines hold UTF-8: a continuation byte belongs to the character before it, the
+ * cursor stays on character boundaries and each character takes one column.
+ */
+#define IS_CONT(c)  (((unsigned char) (c) & 0xC0) == 0x80)
 static struct termios orig_tios;
 static int raw_on;
 
@@ -174,9 +181,13 @@ static void ed_delete_back(void)
     }
     l = &E.lines[E.cy];
     if (E.cx > 0) {
-        memmove(l->s + E.cx - 1, l->s + E.cx, l->len - E.cx + 1);
-        l->len--;
-        E.cx--;
+        int from = E.cx - 1;
+
+        while (from > 0 && IS_CONT(l->s[from]))
+            from--;
+        memmove(l->s + from, l->s + E.cx, l->len - E.cx + 1);
+        l->len -= E.cx - from;
+        E.cx = from;
     } else if (E.cy > 0) {
         prev = &E.lines[E.cy - 1];
         E.cx = prev->len;
@@ -200,6 +211,8 @@ static void ed_delete_fwd(void)
         return;
     if (E.cx < E.lines[E.cy].len) {
         E.cx++;
+        while (E.cx < E.lines[E.cy].len && IS_CONT(E.lines[E.cy].s[E.cx]))
+            E.cx++;
     } else {
         E.cy++;
         E.cx = 0;
@@ -484,7 +497,7 @@ static int col_of(const struct line *l, int cx)
     for (int i = 0; i < cx && i < l->len; i++) {
         if (l->s[i] == '\t')
             rx += TAB_STOP - rx % TAB_STOP;
-        else
+        else if (!IS_CONT(l->s[i]))
             rx++;
     }
     return rx;
@@ -498,6 +511,8 @@ static int cx_of(const struct line *l, int rx)
     for (i = 0; i < l->len; i++) {
         int w = l->s[i] == '\t' ? TAB_STOP - cur % TAB_STOP : 1;
 
+        if (IS_CONT(l->s[i]))
+            continue;
         if (cur + w > rx)
             break;
         cur += w;
@@ -559,11 +574,23 @@ static void draw_rows(struct abuf *ab)
             ab_puts(ab, "~");
         } else {
             struct line *l = &E.lines[i];
-            int rx = 0, shown = 0;
+            int rx = 0, shown = 0, emit = 0;
 
-            for (int j = 0; j < l->len && shown < tc; j++) {
+            for (int j = 0; j < l->len && (shown < tc || emit); j++) {
                 unsigned char c = (unsigned char) l->s[j];
                 int w = c == '\t' ? TAB_STOP - rx % TAB_STOP : 1;
+
+                /* the rest of a UTF-8 character goes out only if its first byte did */
+                if (IS_CONT(c)) {
+                    if (emit)
+                        ab_add(ab, (char *) &c, 1);
+                    continue;
+                }
+                emit = 0;
+                if (shown >= tc)
+                    break;
+                if (c >= 0x80 && rx >= E.coloff)
+                    emit = 1;
 
                 for (int k = 0; k < w && shown < tc; k++, rx++) {
                     if (rx < E.coloff)
@@ -654,8 +681,11 @@ static char *prompt(const char *fmt, const char *init, void (*callback)(char *, 
         refresh();
         c = read_key();
         if (c == KEY_DEL || c == KEY_BS || c == CTRL('h')) {
+            while (len > 0 && IS_CONT(buf[len - 1]))
+                len--;
             if (len > 0)
-                buf[--len] = '\0';
+                len--;
+            buf[len] = '\0';
         } else if (c == 0x1b || c == CTRL('c') || c == CTRL('q')) {
             set_msg("");
             if (callback)
@@ -670,7 +700,7 @@ static char *prompt(const char *fmt, const char *init, void (*callback)(char *, 
         } else if (c == CTRL('u')) {
             len = 0;
             buf[0] = '\0';
-        } else if (c >= 32 && c < 127) {
+        } else if (c >= 32 && c < 256 && c != 127) {
             if (len + 2 > cap)
                 buf = xrealloc(buf, cap *= 2);
             buf[len++] = (char) c;
@@ -871,8 +901,10 @@ static void move_cursor(int key)
 
     switch (key) {
     case KEY_LEFT:
-        if (E.cx > 0) {
+        if (l && E.cx > 0) {
             E.cx--;
+            while (E.cx > 0 && IS_CONT(l->s[E.cx]))
+                E.cx--;
         } else if (E.cy > 0) {
             E.cy--;
             E.cx = E.lines[E.cy].len;
@@ -881,6 +913,8 @@ static void move_cursor(int key)
     case KEY_RIGHT:
         if (l && E.cx < l->len) {
             E.cx++;
+            while (E.cx < l->len && IS_CONT(l->s[E.cx]))
+                E.cx++;
         } else if (l && E.cy + 1 < E.nlines) {
             E.cy++;
             E.cx = 0;
@@ -1004,6 +1038,13 @@ static int process_key(void)
             ed_insert_char(c);
         break;
     }
+    /* No redraw in the middle of a UTF-8 character */
+    if (c >= 0xC2 && c <= 0xF4)
+        E.utf_pending = c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+    else if (E.utf_pending > 0 && IS_CONT(c) && c < 256)
+        E.utf_pending--;
+    else
+        E.utf_pending = 0;
     E.last_was_cut = cut;
     return 1;
 }
@@ -1071,6 +1112,23 @@ static int self_test(void)
     type("\tx");
     CHECK(col_of(&E.lines[0], 1) == TAB_STOP && col_of(&E.lines[0], 2) == TAB_STOP + 1);
     CHECK(cx_of(&E.lines[0], 3) == 0 && cx_of(&E.lines[0], TAB_STOP) == 1);
+
+    /* UTF-8: one column per character, the cursor moves and deletes whole characters */
+    buf_clear();
+    type("a\xc3\xa8\xe2\x82\xac" "b");         /* a, e grave, euro sign, b */
+    CHECK(E.lines[0].len == 7 && col_of(&E.lines[0], 7) == 4 && col_of(&E.lines[0], 3) == 2);
+    CHECK(cx_of(&E.lines[0], 1) == 1 && cx_of(&E.lines[0], 2) == 3 && cx_of(&E.lines[0], 3) == 6);
+    move_cursor(KEY_LEFT);
+    move_cursor(KEY_LEFT);
+    CHECK(E.cx == 3);
+    move_cursor(KEY_LEFT);
+    CHECK(E.cx == 1);
+    move_cursor(KEY_RIGHT);
+    CHECK(E.cx == 3);
+    ed_delete_fwd();                                /* the euro sign */
+    CHECK(strcmp(E.lines[0].s, "a\xc3\xa8" "b") == 0 && E.cx == 3);
+    ed_delete_back();                               /* the e grave */
+    CHECK(strcmp(E.lines[0].s, "ab") == 0 && E.cx == 1);
 
     /* search */
     buf_clear();
@@ -1153,7 +1211,8 @@ int main(int argc, char **argv)
     set_msg("^S save  ^Q quit  ^F find  ^G goto  ^K cut  ^U paste  ^L numbers  ^O open  ^W save as");
     write(STDOUT_FILENO, "\x1b[2J", 4);
     do
-        refresh();
+        if (E.utf_pending == 0)
+            refresh();
     while (process_key());
     raw_off();
     screen_reset();

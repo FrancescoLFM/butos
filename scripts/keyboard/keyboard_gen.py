@@ -1,7 +1,7 @@
 """
 Generates src/drivers/keymaps.h from the layouts in this directory:
     python3 keyboard_gen.py *.json > ../../src/drivers/keymaps.h
-Each <name>.json maps scancodes (set 1) to characters for the standard,
+Each <name>.json maps scancodes (set 1) to Latin-1 characters for the standard,
 shift, altgr and (optional) altgr_shift tables; the layout is selected by
 <name>. A key missing from altgr_shift falls back to altgr in the driver.
 A layout with "base": "<other>" starts from the tables of <other>.json and
@@ -37,8 +37,10 @@ def c_char(key) -> str:
         return "'\\t'"
     if key == "\n":
         return "'\\n'"
-    if len(key) != 1 or not key.isascii():
-        raise ValueError(f"{key!r} is not an ASCII character")
+    if len(key) != 1 or ord(key) > 0xFF:
+        raise ValueError(f"{key!r} is not a Latin-1 character")
+    if not key.isascii():
+        return f"0x{ord(key):02X}"     # the driver sends it as UTF-8
     return repr(key)
 
 
