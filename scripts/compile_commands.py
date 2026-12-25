@@ -15,7 +15,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIRS = ["src", "src/boot"] + sorted(
-    os.path.dirname(m) for pattern in ("userland/*/makefile", "tests/*/makefile")
+    os.path.dirname(m) for pattern in ("userland/*/makefile", "userland/*/*/makefile", "tests/*/makefile")
     for m in glob.glob(pattern, root_dir=ROOT))
 SOURCE_EXT = (".c", ".s", ".S")
 
