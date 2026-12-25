@@ -38,6 +38,9 @@
 #define SIGSYS      31
 #define BUTOS_NSIG  32      /* signals are 1..31 */
 
+/* Bit of sig in a __b_sigset_t (as on Linux: signal n is bit n - 1) */
+#define BUTOS_SIGMASK(sig)  (1UL << ((sig) - 1))
+
 #define SIG_BLOCK   0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2

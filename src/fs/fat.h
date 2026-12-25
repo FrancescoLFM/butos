@@ -72,7 +72,7 @@ typedef struct fat_fs fat_fs_t;
 typedef struct cache cache_t;
 typedef struct cache_line cache_line_t;
 typedef struct entry entry_t;
-typedef struct file file_t;
+typedef struct fat_file file_t;
 typedef struct dir dir_t;
 
 struct fat_volume
@@ -148,7 +148,7 @@ struct entry
     uint32_t size;
 }__packed;
 
-struct file
+struct fat_file
 {
     char *path;
     entry_t *entry;
@@ -167,6 +167,8 @@ struct dir
 
 cache_t *cache_init(size_t cache_size, size_t block_size, uint8_t *(*read_fun)(fat_fs_t *, uint32_t), uint8_t (*write_fun) (fat_fs_t *, uint32_t, uint8_t *));
 cache_line_t *cache_lines_create(size_t line_count);
+/* Data of block tag (loaded if needed, marked dirty if write), NULL on I/O error */
+uint8_t *cache_block(cache_t *cache, fat_fs_t *fs, uint32_t tag, int write);
 uint8_t cache_readb(cache_t *cache, fat_fs_t *fs, uint32_t sector, uint32_t offset);
 uint32_t cache_readl(cache_t *cache, fat_fs_t *fs, uint32_t sector, uint32_t offset);
 void cache_writeb(cache_t *cache, fat_fs_t *fs, uint32_t sector, uint32_t offset, uint8_t data);
@@ -212,11 +214,19 @@ uint8_t file_readb(file_t *file, fat_fs_t *fs, uint32_t offset);
 uint8_t *file_read(file_t *file, fat_fs_t *fs, uint32_t offset, size_t size);
 uint8_t file_writeb(file_t *file, fat_fs_t *fs, uint32_t offset, uint8_t data);
 size_t file_write(file_t *file, fat_fs_t *fs, uint32_t offset, uint8_t *data, size_t size);
+/* Bulk transfers: bytes copied (reads stop at the end of the file, writes grow it and
+   zero-fill a gap after the old end; fewer bytes when the disk is full) */
+size_t file_read_buf(file_t *file, fat_fs_t *fs, uint32_t offset, uint8_t *buf, size_t size);
+size_t file_write_buf(file_t *file, fat_fs_t *fs, uint32_t offset, const uint8_t *buf, size_t size);
+/* Shrinks (freeing clusters, at least one is kept) or grows (zero-filled) the file */
+uint8_t file_truncate(file_t *file, fat_fs_t *fs, uint32_t size);
 uint8_t file_sync(fat_fs_t *fs, file_t *file);
 uint8_t file_create(fat_fs_t *fs, char *path, char *filename);
 uint8_t file_delete(fat_fs_t *fs, char *path);
 file_t *file_open_path(fat_fs_t *fs, char *path);
 entry_t *file_entry_create(char *filename, uint32_t cluster);
+/* Stores filename (8.3) in the entry as a blank-padded upper case short name */
+void entry_name_copy(entry_t *entry, char *filename);
 
 // src/dir.c
 dir_t *dir_init(fat_fs_t *fs, entry_t *entry);

@@ -150,3 +150,60 @@ is no shell). Every test prints `PASS <name>` or `FAIL <name>: reason` on stdout
 which is the console, mirrored to the serial port. The runner ends with
 `ALL TESTS PASSED` or `TESTS FAILED` and calls `reboot(BUTOS_RB_TEST_EXIT, failed)`.
 The harness boots twice (persistence checks) and runs `fsck.fat -n` on the partition.
+
+## Kernel core: implementation status and deviations
+
+What the kernel implements today (kernel-core phase) where it differs from or
+details the contract above:
+
+* Source layout: no `proc/wait.c` (wait/exit live in `proc/proc.c`), no `fs/namei.c`
+  (`fs/path.c` normalizes paths), user copy primitives in `arch/uaccess.c` +
+  `arch/usercopy.s`, panic/backtrace in `arch/panic.c`. Wait queues are
+  `sleep_on(wq, timeout_ticks)` (returns 0, -EINTR or -ETIMEDOUT) and
+  `wake_up(wq)` in `proc/sched.c`. `src/entry.s` is the kernel entry (`_start` at
+  0xC0100000, clears .bss, boot stack, calls `kmain`); the boot context becomes the
+  idle process (pid 0, never in the process list).
+* Signal sets: bit `sig - 1` (`BUTOS_SIGMASK(sig)` added to `<butos/signal.h>`).
+  `SA_SIGINFO` is rejected with EINVAL; `SA_ONSTACK` is ignored.
+* Signal frame (kernel private): `[sa_restorer][sig][magic][old mask][saved regs]
+  [8-byte trampoline][512-byte FXSAVE area]`. The handler returns into
+  `sa_restorer`, which must issue `SYS_sigreturn` with ESP either just past the return
+  address (plain `mov $44,%eax; int $0x80`) or one more word up (restorer that pops
+  first); the kernel checks the magic at both places. Without `SA_RESTORER` the
+  return address points at the trampoline copied into the frame. The saved EFLAGS
+  are sanitized (IOPL 0, IF set).
+* `fork` copies the address space eagerly (no copy-on-write). Heap, anonymous
+  mmap and stack pages are allocated on first touch; ELF segments are loaded eagerly.
+* `mmap` of a file is a private copy taken at map time (also with `MAP_SHARED`:
+  writes never reach the file). `mprotect(PROT_NONE)` denies new faults, but pages
+  already mapped stay readable (i386 without PAE has no non-readable present page).
+* The auxiliary vector carries AT_PHDR, AT_PHENT, AT_PHNUM, AT_PAGESZ, AT_ENTRY,
+  AT_UID, AT_GID (0), AT_NULL.
+* Interim VFS: dispatch on path prefix (`/dev` → devfs, `/proc` → procfs, anything
+  else → the FAT32 root, `fs/fat32/vfat.c`), no mount table, no vnode cache, no tmpfs
+  (`/tmp` is a FAT32 directory). FAT32 names are 8.3 only (longer names: -ENAMETOOLONG,
+  `getdents` returns them lowercase); rename, truncate and the modification time
+  (set on close/fsync after writes) work. `unlink` of a file that is open returns
+  -EBUSY; `rmdir` of a process's cwd returns -EBUSY. `statvfs`, `fstatvfs`, `mount`,
+  `umount` return -ENOSYS; `link`/`symlink` -EPERM; `readlink` -EINVAL (no links);
+  `chmod`, `fchmod`, `chown` (to 0), `utime` only check that the file exists.
+* devfs: `/dev/console`, `/dev/tty` (the console), `/dev/null`, `/dev/zero`.
+  procfs: `/proc/{self,meminfo,uptime}`, `/proc/<pid>/{status,cmdline}`.
+* Console: VGA text output (no ANSI interpretation yet) mirrored to COM1 (`\n` →
+  `\r\n`), input from the PS/2 keyboard and COM1 (DEL → erase). termios line
+  discipline (ICANON, ECHO/ECHOE/ECHOCTL, ICRNL, ISIG to the foreground process group,
+  VMIN/VTIME, O_NONBLOCK); no `/dev/ttyS0` as a separate tty yet. Arrow keys send
+  `ESC [ A..D`.
+* Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
+* `printk` writes to the klog ring (`SYS_klog`) and to the console. A kernel panic
+  prints registers and a backtrace, then exits QEMU through isa-debug-exit (status
+  0x7f, QEMU exit code 255) or halts.
+* `reboot(BUTOS_RB_TEST_EXIT, n)` syncs and writes `n & 0x7f` to port 0xf4 (QEMU
+  exit code `2n+1`); POWEROFF tries the ACPI ports of QEMU (0x604, 0xB004, 0x4004).
+* Temporary `/sbin/init` (`userland/init/`, raw system calls, no libc) until the
+  libc-based one: opens `/dev/console` as 0/1/2, runs `/bin/sh /etc/rc` (if both
+  exist) or `/test/run`, then respawns `/bin/sh` or just reaps orphans.
+* Tests: raw-syscall programs in `tests/kernel/` (shared runtime in `tests/rt/`,
+  helpers in `tests/kernel/bin/`), ELF runner `tests/runner/` installed as
+  `/test/run`; `tests/makefile` builds every `tests/*/makefile` (target `install`,
+  with `ROOT`) into `build/tests/`.

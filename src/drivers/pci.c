@@ -1,7 +1,7 @@
 #include <drivers/pci.h>
 #include <include/asm.h>
 #include <libs/print.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 
 static const
 char *PCI_CLASSCODES[] = {

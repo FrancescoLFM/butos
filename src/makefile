@@ -10,6 +10,10 @@ FLAGS += -I. -I../include/uapi
 CFLAGS = $(FLAGS)
 CFLAGS += -MMD -MP
 CFLAGS += -ffreestanding -nostdlib -fno-stack-protector -std=c99 -mgeneral-regs-only
+# Frame pointers keep the panic backtrace working; make OPT=-O0 for debugging with gdb
+OPT ?= -O2
+CFLAGS += $(OPT) -fno-omit-frame-pointer -fno-strict-aliasing -fno-tree-loop-distribute-patterns
+CFLAGS += -fno-asynchronous-unwind-tables
 
 # Keyboard layout at boot (src/drivers/keymaps.h), changed at runtime by the keymap syscall
 KEYMAP ?= it
@@ -30,18 +34,17 @@ BINARY = butos.bin
 
 DEBUG_FILE = debug.dbg
 
-.PHONY=all
-all: $(SOURCES_C) $(SOURCES_ASM) $(BINARY)
+.PHONY: all
+all: $(BINARY)
 
-.c.o:
+%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-.s.o:
+%.o: %.s
 	$(CC) $(FLAGS) -c $< -o $@
 
-
-$(EXECUTABLE): $(OBJECTS)
-	$(CC) $(CFLAGS) $^ -o $@ -T $(LDSCRIPT)
+$(EXECUTABLE): $(OBJECTS) $(LDSCRIPT)
+	$(CC) $(CFLAGS) $(OBJECTS) -o $@ -T $(LDSCRIPT) -Wl,--no-warn-rwx-segments -lgcc
 
 
 $(BINARY): $(EXECUTABLE)
@@ -51,14 +54,14 @@ $(BINARY): $(EXECUTABLE)
 	$(call color_text,32,"[BUTOS] Generazione del binario terminata")
 
 
-.PHONY=clean
+.PHONY: clean
 clean:
 	-rm -f $(OBJECTS) $(OBJECTS_C:.o=.d)
 	-rm -f $(EXECUTABLE)
 	-rm -f $(BINARY)
 	-rm -f $(DEBUG_FILE)
 
-.PHONY=disass
+.PHONY: disass
 disass:
 	$(OBJDUMP) -mi386 -d $(EXECUTABLE)
 

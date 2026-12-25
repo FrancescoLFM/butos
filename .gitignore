@@ -17,3 +17,11 @@ compile_commands.json
 *.d
 build/
 
+/userland/init/init
+/tests/runner/run
+/tests/kernel/*
+!/tests/kernel/*.c
+!/tests/kernel/makefile
+!/tests/kernel/bin/
+/tests/kernel/bin/*
+!/tests/kernel/bin/*.c

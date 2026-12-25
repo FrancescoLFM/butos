@@ -1,0 +1,114 @@
+#include <sys/syscall.h>
+#include <proc/proc.h>
+#include <proc/signal.h>
+#include <arch/cpu.h>
+#include <butos/errno.h>
+
+typedef long (*syscall_fn)(long, long, long, long, long, long);
+
+#define SC(nr, fn)  [nr] = (syscall_fn) (void (*)(void)) (fn)
+
+static const syscall_fn syscall_table[SYS_MAX] = {
+    SC(SYS_exit, sys_exit),
+    SC(SYS_fork, sys_fork),
+    SC(SYS_read, sys_read),
+    SC(SYS_write, sys_write),
+    SC(SYS_open, sys_open),
+    SC(SYS_close, sys_close),
+    SC(SYS_waitpid, sys_waitpid),
+    SC(SYS_execve, sys_execve),
+    SC(SYS_chdir, sys_chdir),
+    SC(SYS_fchdir, sys_fchdir),
+    SC(SYS_getcwd, sys_getcwd),
+    SC(SYS_lseek, sys_lseek),
+    SC(SYS_getpid, sys_getpid),
+    SC(SYS_getppid, sys_getppid),
+    SC(SYS_kill, sys_kill),
+    SC(SYS_stat, sys_stat),
+    SC(SYS_fstat, sys_fstat),
+    SC(SYS_lstat, sys_stat),
+    SC(SYS_access, sys_access),
+    SC(SYS_unlink, sys_unlink),
+    SC(SYS_mkdir, sys_mkdir),
+    SC(SYS_rmdir, sys_rmdir),
+    SC(SYS_rename, sys_rename),
+    SC(SYS_dup, sys_dup),
+    SC(SYS_dup2, sys_dup2),
+    SC(SYS_pipe, sys_pipe),
+    SC(SYS_fcntl, sys_fcntl),
+    SC(SYS_ioctl, sys_ioctl),
+    SC(SYS_getdents, sys_getdents),
+    SC(SYS_truncate, sys_truncate),
+    SC(SYS_ftruncate, sys_ftruncate),
+    SC(SYS_fsync, sys_fsync),
+    SC(SYS_sync, sys_sync),
+    SC(SYS_umask, sys_umask),
+    SC(SYS_chmod, sys_chmod),
+    SC(SYS_fchmod, sys_fchmod),
+    SC(SYS_utime, sys_utime),
+    SC(SYS_brk, sys_brk),
+    SC(SYS_mmap, sys_mmap),
+    SC(SYS_munmap, sys_munmap),
+    SC(SYS_mprotect, sys_mprotect),
+    SC(SYS_sigaction, sys_sigaction),
+    SC(SYS_sigprocmask, sys_sigprocmask),
+    SC(SYS_sigreturn, sys_sigreturn),
+    SC(SYS_sigsuspend, sys_sigsuspend),
+    SC(SYS_sigpending, sys_sigpending),
+    SC(SYS_pause, sys_pause),
+    SC(SYS_alarm, sys_alarm),
+    SC(SYS_nanosleep, sys_nanosleep),
+    SC(SYS_clock_gettime, sys_clock_gettime),
+    SC(SYS_times, sys_times),
+    SC(SYS_setpgid, sys_setpgid),
+    SC(SYS_getpgid, sys_getpgid),
+    SC(SYS_setsid, sys_setsid),
+    SC(SYS_getsid, sys_getsid),
+    SC(SYS_uname, sys_uname),
+    SC(SYS_sethostname, sys_sethostname),
+    SC(SYS_reboot, sys_reboot),
+    SC(SYS_poll, sys_poll),
+    SC(SYS_readv, sys_readv),
+    SC(SYS_writev, sys_writev),
+    SC(SYS_getuid, sys_getuid),
+    SC(SYS_getgid, sys_getuid),
+    SC(SYS_geteuid, sys_getuid),
+    SC(SYS_getegid, sys_getuid),
+    SC(SYS_setuid, sys_setuid),
+    SC(SYS_setgid, sys_setuid),
+    SC(SYS_sched_yield, sys_sched_yield),
+    SC(SYS_klog, sys_klog),
+    SC(SYS_readlink, sys_readlink),
+    SC(SYS_link, sys_link),
+    SC(SYS_symlink, sys_link),
+    SC(SYS_chown, sys_chown),
+    SC(SYS_clock_settime, sys_clock_settime),
+    SC(SYS_getrusage, sys_getrusage),
+    SC(SYS_wait4, sys_wait4),
+    SC(SYS_pread, sys_pread),
+    SC(SYS_pwrite, sys_pwrite),
+    SC(SYS_meminfo, sys_meminfo),
+};
+
+void syscall_dispatch(struct trapframe *tf)
+{
+    uint32_t nr = tf->eax;
+    long ret;
+
+    current->syscall_nr = nr;
+    current->restart_syscall = 0;
+    irq_enable();
+
+    if (nr < SYS_MAX && syscall_table[nr] != NULL)
+        ret = syscall_table[nr]((long) tf->ebx, (long) tf->ecx, (long) tf->edx,
+                                (long) tf->esi, (long) tf->edi, (long) tf->ebp);
+    else
+        ret = -ENOSYS;
+
+    /* sigreturn returns the restored EAX, which must not be taken for an error */
+    if (nr != SYS_sigreturn && ret == -ERESTARTSYS) {
+        current->restart_syscall = 1;
+        ret = -EINTR;
+    }
+    tf->eax = (uint32_t) ret;
+}

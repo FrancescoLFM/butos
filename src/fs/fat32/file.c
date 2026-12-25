@@ -1,5 +1,5 @@
 #include <fs/fat.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 #include <libs/string.h>
 #include <libs/print.h>
 
@@ -313,4 +313,138 @@ void file_close(fat_fs_t *fs, file_t *file)
     cache_fini(file->cache);
     kfree(file->entry);
     kfree(file);
+}
+#define FAT_MASK        0x0FFFFFFF
+#define IS_EOC(c)       (((c) & FAT_MASK) >= 0x0FFFFFF8 || ((c) & FAT_MASK) < 2)
+
+size_t file_read_buf(file_t *file, fat_fs_t *fs, uint32_t offset, uint8_t *buf, size_t size)
+{
+    uint32_t csz = fs->volume->cluster_sizeb;
+    uint32_t cluster;
+    size_t done = 0;
+
+    if (offset >= file->entry->size)
+        return 0;
+    if (size > file->entry->size - offset)
+        size = file->entry->size - offset;
+
+    cluster = cluster_chain_read(fs, file->cluster, offset / csz);
+    while (done < size) {
+        uint32_t in = (offset + done) % csz;
+        size_t n = MIN(size - done, csz - in);
+        uint8_t *block;
+
+        if (IS_EOC(cluster))
+            break;
+        block = cache_block(file->cache, fs, cluster, 0);
+        if (block == NULL)
+            break;
+        memcpy(buf + done, block + in, n);
+        done += n;
+        if (done < size)
+            cluster = fat_table_read(fs, cluster) & FAT_MASK;
+    }
+
+    return done;
+}
+
+/* Makes the cluster chain of file long enough for size bytes, returns 0 or 1 if the disk is full */
+static uint8_t file_chain_grow(file_t *file, fat_fs_t *fs, uint32_t size)
+{
+    uint32_t csz = fs->volume->cluster_sizeb;
+    uint32_t needed = size ? (size + csz - 1) / csz : 1;
+    uint32_t len = cluster_chain_get_len(fs, file->cluster);
+    uint32_t last, next;
+
+    if (needed <= len)
+        return EXIT_SUCCESS;
+    last = cluster_chain_read(fs, file->cluster, len - 1);
+    for (; len < needed; len++) {
+        next = fat_table_alloc_cluster(fs, EOC2);
+        if (next == CLUSTER_ALLOC_ERR)
+            return EXIT_FAILURE;
+        fat_table_write(fs, last, next);
+        last = next;
+    }
+
+    return EXIT_SUCCESS;
+}
+
+/* Copies size bytes (zeros if buf is NULL) at offset, the chain must already cover them */
+static size_t file_put_buf(file_t *file, fat_fs_t *fs, uint32_t offset, const uint8_t *buf, size_t size)
+{
+    uint32_t csz = fs->volume->cluster_sizeb;
+    uint32_t cluster = cluster_chain_read(fs, file->cluster, offset / csz);
+    size_t done = 0;
+
+    while (done < size) {
+        uint32_t in = (offset + done) % csz;
+        size_t n = MIN(size - done, csz - in);
+        uint8_t *block;
+
+        if (IS_EOC(cluster))
+            break;
+        block = cache_block(file->cache, fs, cluster, 1);
+        if (block == NULL)
+            break;
+        if (buf != NULL)
+            memcpy(block + in, buf + done, n);
+        else
+            memset(block + in, 0, n);
+        done += n;
+        if (done < size)
+            cluster = fat_table_read(fs, cluster) & FAT_MASK;
+    }
+    if (offset + done > file->entry->size)
+        file->entry->size = offset + done;
+
+    return done;
+}
+
+size_t file_write_buf(file_t *file, fat_fs_t *fs, uint32_t offset, const uint8_t *buf, size_t size)
+{
+    uint32_t old_size = file->entry->size;
+
+    if (size == 0)
+        return 0;
+    if (file_chain_grow(file, fs, offset + size)) {
+        /* Disk full: write what fits in the clusters already allocated */
+        uint32_t csz = fs->volume->cluster_sizeb;
+        uint32_t room = cluster_chain_get_len(fs, file->cluster) * csz;
+
+        if (offset >= room)
+            return 0;
+        size = room - offset;
+    }
+    if (offset > old_size && file_put_buf(file, fs, old_size, NULL, offset - old_size) != offset - old_size)
+        return 0;
+
+    return file_put_buf(file, fs, offset, buf, size);
+}
+
+uint8_t file_truncate(file_t *file, fat_fs_t *fs, uint32_t size)
+{
+    uint32_t csz = fs->volume->cluster_sizeb;
+    uint32_t keep, last, next;
+
+    if (size > file->entry->size) {
+        uint32_t gap = size - file->entry->size;
+
+        if (file_chain_grow(file, fs, size))
+            return EXIT_FAILURE;
+        return file_put_buf(file, fs, file->entry->size, NULL, gap) == gap ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    keep = size ? (size + csz - 1) / csz : 1;
+    /* Dirty lines of the clusters given back must not be written over a new owner */
+    cache_invalidate(file->cache, fs);
+    last = cluster_chain_read(fs, file->cluster, keep - 1);
+    next = fat_table_read(fs, last) & FAT_MASK;
+    if (!IS_EOC(next)) {
+        fat_table_write(fs, last, EOC2);
+        cluster_chain_free(fs, next);
+    }
+    file->entry->size = size;
+
+    return EXIT_SUCCESS;
 }

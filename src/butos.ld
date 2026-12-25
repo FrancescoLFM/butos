@@ -1,26 +1,27 @@
 OUTPUT_FORMAT("elf32-i386", "elf32-i386", "elf32-i386")
-ENTRY(main)
+ENTRY(_start)
 
 OUTPUT_ARCH(i386)
 
-MEMORY
-{
-    RAM (rwx) : ORIGIN = 0xC0000000, LENGTH = 10M
-}
-
+/* Loaded at physical 0x100000, linked in the direct map (virt = phys + 0xC0000000) */
 SECTIONS
 {
-    . = 0xC0000000;
-    /* Stage 2 jumps to 0xC0000000, so main has to come first */
+    . = 0xC0100000;
+    __kernel_start = .;
+    /* Stage 2 jumps to 0xC0100000, so _start has to come first */
     .text : {
         *(.text.entry)
-        *(.text)
-    } > RAM
-    .data : { *(.data) } > RAM
+        *(.text .text.*)
+    }
+    __text_end = .;
+    .rodata : { *(.rodata .rodata.*) }
+    .data : { *(.data .data.*) }
     .bss : {
         __bss_start = .;
-        *(.bss)
+        *(.bss .bss.*)
         *(COMMON)
         __bss_end = .;
-    } > RAM
+    }
+    __kernel_end = .;
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

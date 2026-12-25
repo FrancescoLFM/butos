@@ -120,14 +120,13 @@ void vga_clear(uint8_t bg_color)
 
 void vga_scroll_down()
 {
-    struct vga_char *lineptr;
+    struct vga_char *last = VGA_TEXT_START + (VGA_ROWS - 1) * VGA_COLS;
 
-    for (
-        lineptr = VGA_TEXT_START;
-        lineptr <= VGA_TEXT_END - 80;
-        lineptr += VGA_COLS
-    ) memcpy(lineptr, lineptr + VGA_COLS, sizeof(*lineptr) * 80);
-
+    memcpy(VGA_TEXT_START, VGA_TEXT_START + VGA_COLS, sizeof(struct vga_char) * VGA_COLS * (VGA_ROWS - 1));
+    for (int i = 0; i < VGA_COLS; i++) {
+        last[i].ascii = ' ';
+        last[i].color = STD_COLOR;
+    }
 }
 
 /* REGISTERS */

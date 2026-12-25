@@ -90,8 +90,9 @@
 
 /* VIDEO MEMORY */
 
-#define VGA_TEXT_START  ((struct vga_char *)(0xb8000))
-#define VGA_TEXT_END    ((struct vga_char *)(0xb9f40))
+/* Text buffer at physical 0xB8000, through the kernel direct map */
+#define VGA_TEXT_START  ((struct vga_char *)(0xC00b8000))
+#define VGA_TEXT_END    (VGA_TEXT_START + VGA_ROWS * VGA_COLS)
 #define VGA_COLS        80
 #define VGA_WIDTH       VGA_COLS
 #define VGA_ROWS        25

@@ -1,0 +1,102 @@
+#ifndef SYS_SYSCALL_H
+#define SYS_SYSCALL_H
+
+#include <include/def.h>
+#include <arch/idt.h>
+#include <butos/syscall.h>
+
+/*
+ * System call dispatch (int $0x80): EAX number (<butos/syscall.h>),
+ * arguments in EBX ECX EDX ESI EDI EBP, result or -errno in EAX.
+ * Handlers take their arguments with their natural types: the table casts
+ * them to a common six-argument signature (cdecl ignores extra arguments).
+ */
+
+void syscall_dispatch(struct trapframe *tf);
+
+/* Process control (sys_proc.c) */
+long sys_exit(int status);
+long sys_fork(void);
+long sys_execve(const char *path, char *const *argv, char *const *envp);
+long sys_waitpid(pid_t pid, int *status, int options);
+long sys_wait4(pid_t pid, int *status, int options, void *rusage);
+long sys_getpid(void);
+long sys_getppid(void);
+long sys_kill(pid_t pid, int sig);
+long sys_setpgid(pid_t pid, pid_t pgid);
+long sys_getpgid(pid_t pid);
+long sys_setsid(void);
+long sys_getsid(pid_t pid);
+long sys_getuid(void);
+long sys_setuid(unsigned int uid);
+long sys_sched_yield(void);
+
+/* Signals (sys_signal.c) */
+long sys_sigaction(int sig, const void *act, void *oldact);
+long sys_sigprocmask(int how, const unsigned long *set, unsigned long *oldset);
+long sys_sigreturn(void);
+long sys_sigsuspend(const unsigned long *mask);
+long sys_sigpending(unsigned long *set);
+long sys_pause(void);
+long sys_alarm(unsigned int seconds);
+
+/* Time (sys_time.c) */
+long sys_nanosleep(const void *req, void *rem);
+long sys_clock_gettime(int clock, void *ts);
+long sys_clock_settime(int clock, const void *ts);
+long sys_times(void *buf);
+long sys_getrusage(int who, void *usage);
+
+/* Memory (sys_mm.c) */
+long sys_brk(uintptr_t addr);
+long sys_mmap(uintptr_t addr, size_t len, int prot, int flags, int fd, off_t offset);
+long sys_munmap(uintptr_t addr, size_t len);
+long sys_mprotect(uintptr_t addr, size_t len, int prot);
+
+/* Files (sys_fs.c) */
+long sys_open(const char *path, int flags, mode_t mode);
+long sys_close(int fd);
+long sys_read(int fd, void *buf, size_t count);
+long sys_write(int fd, const void *buf, size_t count);
+long sys_readv(int fd, const void *iov, int count);
+long sys_writev(int fd, const void *iov, int count);
+long sys_pread(int fd, void *buf, size_t count, off_t offset);
+long sys_pwrite(int fd, const void *buf, size_t count, off_t offset);
+long sys_lseek(int fd, off_t offset, int whence);
+long sys_dup(int fd);
+long sys_dup2(int oldfd, int newfd);
+long sys_fcntl(int fd, int cmd, unsigned long arg);
+long sys_pipe(int *fds);
+long sys_ioctl(int fd, unsigned long request, unsigned long arg);
+long sys_getdents(int fd, void *buf, size_t size);
+long sys_stat(const char *path, void *st);
+long sys_fstat(int fd, void *st);
+long sys_access(const char *path, int mode);
+long sys_unlink(const char *path);
+long sys_mkdir(const char *path, mode_t mode);
+long sys_rmdir(const char *path);
+long sys_rename(const char *from, const char *to);
+long sys_truncate(const char *path, off_t length);
+long sys_ftruncate(int fd, off_t length);
+long sys_chdir(const char *path);
+long sys_fchdir(int fd);
+long sys_getcwd(char *buf, size_t size);
+long sys_fsync(int fd);
+long sys_sync(void);
+long sys_umask(mode_t mask);
+long sys_chmod(const char *path, mode_t mode);
+long sys_fchmod(int fd, mode_t mode);
+long sys_utime(const char *path, const void *times);
+long sys_chown(const char *path, unsigned int uid, unsigned int gid);
+long sys_readlink(const char *path, char *buf, size_t size);
+long sys_link(const char *from, const char *to);
+
+/* Miscellaneous (sys_misc.c) */
+long sys_uname(void *buf);
+long sys_sethostname(const char *name, size_t len);
+long sys_reboot(int cmd, int arg);
+long sys_klog(char *buf, size_t size, int clear);
+long sys_meminfo(void *info);
+long sys_poll(void *fds, unsigned int nfds, int timeout);
+
+#endif

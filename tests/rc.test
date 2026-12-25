@@ -1,3 +1,8 @@
 #!/bin/sh
-# /etc/rc of the test image: runs the suite and powers off QEMU
-/test/run.sh
+# /etc/rc of the test image: runs the suite and powers off QEMU.
+# (Without /bin/sh, init runs /test/run directly.)
+if [ -x /test/run.sh ]; then
+    /test/run.sh
+else
+    /test/run
+fi

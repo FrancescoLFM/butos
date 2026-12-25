@@ -2,7 +2,6 @@
 #define DRIVERS_KB_H
 
 #include <include/def.h>
-#include <libs/queue.h>
 
 /**
  * Documented at: https://wiki.osdev.org/%228042%22_PS/2_Controller
@@ -39,13 +38,12 @@
 #define LEFT_ARROW_KEY      0x4B
 #define DOWN_ARROW_KEY      0x50
 
-/* used by input functions */
-extern queue_t *input_buffer;
-
-/* Starts with the KEYMAP_DEFAULT layout (make KEYMAP=<name>, "it" otherwise) */
-void keyboard_start(size_t input_buffer_size);
+/* Starts with the KEYMAP_DEFAULT layout (make KEYMAP=<name>, "it" otherwise), keys go to the console */
+void keyboard_start(void);
 /* Selects a layout of src/drivers/keymaps.h by name ("it", "us"), 1 if there is none */
 int keyboard_set_layout(const char *name);
 const char *keyboard_layout(void);
+/* Names of the available layouts separated by spaces */
+void keyboard_list_layouts(char *buf, size_t size);
 
 #endif

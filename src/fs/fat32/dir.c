@@ -1,5 +1,5 @@
 #include <fs/fat.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 #include <libs/string.h>
 #include <libs/print.h>
 
@@ -82,8 +82,24 @@ uint8_t dir_entry_create(fat_fs_t *fs, dir_t *dir, entry_t *entry)
         offset += sizeof(entry_t);
     }
 
-    /* Directory full */
-    return EXIT_FAILURE;
+    /* Directory full: append a zeroed cluster and use its first slot */
+    {
+        size_t csz = fs->volume->cluster_sizeb;
+        uint8_t *zero = kcalloc(1, csz);
+        size_t n;
+
+        if (zero == NULL)
+            return EXIT_FAILURE;
+        offset = dir->ident->entry->size;
+        n = file_write_buf(dir->ident, fs, offset, zero, csz);
+        kfree(zero);
+        if (n != csz)
+            return EXIT_FAILURE;
+        if (file_write_buf(dir->ident, fs, offset, (uint8_t *) entry, sizeof(*entry)) != sizeof(*entry))
+            return EXIT_FAILURE;
+    }
+
+    return EXIT_SUCCESS;
 }
 
 void dir_entry_override(fat_fs_t *fs, dir_t *dir, char *short_name, entry_t *entry)

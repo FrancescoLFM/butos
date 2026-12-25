@@ -25,14 +25,15 @@ DBG    ?= gdb
 DBGSYM  = src/butos
 DBGSCR  = scripts/butos.gdb
 
-PROGDIR = programs
-PROGBIN = $(PROGDIR)/bin/*
+# programs/ is not built anymore: its programs are being ported to the libc (userland/)
+INITPROG = userland/init
+TESTDIR = tests
 
 # Staging tree copied as-is on the FAT32 partition (every component installs here)
 SYSROOT = build/sysroot
 SYSDIRS = bin sbin usr/bin usr/include usr/lib usr/share etc tmp dev proc root home
 
-.PHONY=all
+.PHONY: all
 all:
 	$(call color_text,91,"[MAKE] Compilazione del bootloader butos")
 	$(MAKE) -C $(BOOTDIR)
@@ -45,24 +46,23 @@ all:
 	$(MAKE) compdb
 
 # compile_commands.json for editor completion (VS Code C/C++, clangd)
-.PHONY=compdb
+.PHONY: compdb
 compdb:
 	$(call color_text,91,"[MAKE] Generazione di compile_commands.json")
 	python3 scripts/compile_commands.py
 
 # Separate target (run in a sub-make): the layout in layout.mk depends on
 # the binaries built above, and a recipe is expanded before it runs.
-.PHONY=fat
+.PHONY: fat
 fat:
 	$(call color_text,91,"[MAKE] Creazione della partizione FAT32")
 	rm -f $(PART)
 	mkfs.fat -F 32 -s 1 --mbr=y -C $(PART) $(FAT_SIZE_KB)
-	$(call color_text,91,"[MAKE] Compilazione degli eseguibili di base")
-	$(MAKE) -C $(PROGDIR)
 	$(call color_text,91,"[MAKE] Preparazione del sysroot")
 	rm -rf $(SYSROOT)
 	for d in $(SYSDIRS); do mkdir -p $(SYSROOT)/$$d; done
-	cp $(PROGBIN) $(SYSROOT)/usr/bin/
+	$(call color_text,91,"[MAKE] Compilazione di init")
+	$(MAKE) -C $(INITPROG) install DESTDIR=$(CURDIR)/$(SYSROOT)
 	if [ -d rootfs ]; then cp -R rootfs/. $(SYSROOT)/; fi
 	$(call color_text,91,"[MAKE] Copia del sysroot nella partizione")
 	mcopy -s -o -i $(PART) $(SYSROOT)/* ::/
@@ -83,11 +83,11 @@ $(BINFILE): $(ISO) $(INIT)
 	dd seek=$(STAGE2_LBA) bs=512 conv=notrunc if=$(BOOTFILE) of=$@
 	dd seek=$(KERNEL_LBA) bs=512 conv=notrunc if=$(ISO) of=$@
 
-.PHONY=silent
+.PHONY: silent
 silent:
 	@make -s 2>/dev/null
 
-.PHONY=clean
+.PHONY: clean
 clean:
 	$(call color_text,91,"[MAKE] Pulizia dei file di compilazione nel kernel bootloader")
 	$(MAKE) -C $(BOOTDIR) clean
@@ -98,28 +98,31 @@ clean:
 	$(call color_text,91,"[MAKE] Rimozione del disco generato")
 	rm -f $(TARGET) $(BINFILE) $(PART) qemu/test.img
 	rm -rf build
-	$(MAKE) -C $(PROGDIR) clean
+	$(MAKE) -C $(INITPROG) clean
+	$(MAKE) -C $(TESTDIR) clean
 
 # Boots a copy of the image headless with tests/ installed and /etc/rc
 # replaced by tests/rc.test, checks the serial output (scripts/run_tests.sh)
-.PHONY=test
+.PHONY: test
 test: all
+	$(call color_text,91,"[MAKE] Compilazione dei test")
+	$(MAKE) -C $(TESTDIR) ROOT=$(CURDIR)
 	$(call color_text,91,"[MAKE] Esecuzione dei test")
 	FAT_LBA=$(FAT_LBA) sh scripts/run_tests.sh
 
-.PHONY=run
+.PHONY: run
 run:
 	qemu-system-x86_64 $(VMARGS)
 
-.PHONY=vnc
+.PHONY: vnc
 vnc:
 	qemu-system-x86_64 $(VMARGS) -vnc :0
 
-.PHONY=disass
+.PHONY: disass
 disass:
 	$(MAKE) -C $(ISODIR) disass
 
-.PHONY=debug
+.PHONY: debug
 debug:
 	@echo "- - - Si consiglia di non utilizzare nessuna ottimizzazione per far funzionare gdb al meglio - - -"
 	qemu-system-x86_64 -s -S $(VMARGS) &

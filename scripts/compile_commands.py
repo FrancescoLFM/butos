@@ -2,9 +2,9 @@
 """Generate compile_commands.json for editors (VS Code C/C++, clangd).
 
 Runs `make -Bn` in every C build directory and records each compile
-command with its working directory: the kernel and the user programs use
-different include roots (both have an `include/def.h`), so a single global
-include path cannot resolve them correctly.
+command with its working directory: the kernel, userland and the tests use
+different include roots and flags, so a single global set of flags cannot
+describe them correctly.
 """
 import glob
 import json
@@ -14,7 +14,9 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIRS = ["src", "src/boot", "programs/libs"] + sorted(glob.glob("programs/sources/*", root_dir=ROOT))
+DIRS = ["src", "src/boot"] + sorted(
+    os.path.dirname(m) for pattern in ("userland/*/makefile", "tests/*/makefile")
+    for m in glob.glob(pattern, root_dir=ROOT))
 SOURCE_EXT = (".c", ".s", ".S")
 
 

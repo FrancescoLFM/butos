@@ -1,9 +1,9 @@
-#include <cpu/idt.h>
+#include <arch/idt.h>
 #include <libs/string.h>
 #include <drivers/keyboard.h>
+#include <drivers/console.h>
 #include <include/asm.h>
 #include <include/trigger.h>
-#include <libs/alloc.h>
 #include <drivers/keymaps.h>
 
 #define EXTENDED_SCANCODE         0xE0
@@ -15,9 +15,6 @@
 #ifndef KEYMAP_DEFAULT
 #define KEYMAP_DEFAULT  "it"
 #endif
-
-static queue_t input_buffer_;
-queue_t *input_buffer = &input_buffer_;
 
 static const struct keymap *current_keymap = &keymaps[0];
 
@@ -44,6 +41,40 @@ int keyboard_set_layout(const char *name)
 const char *keyboard_layout(void)
 {
     return current_keymap->name;
+}
+
+void keyboard_list_layouts(char *buf, size_t size)
+{
+    size_t len = 0;
+
+    memset(buf, 0, size);
+    for (size_t i = 0; i < ARR_SIZE(keymaps); i++) {
+        size_t n = strlen(keymaps[i].name);
+
+        if (len + n + 2 > size)
+            break;
+        if (len)
+            buf[len++] = ' ';
+        memcpy(buf + len, keymaps[i].name, n);
+        len += n;
+    }
+}
+
+/* Arrow keys reach the console as VT100 sequences */
+static void keyboard_arrow(uint8_t scan)
+{
+    char code;
+
+    switch (scan) {
+    case UP_ARROW_KEY:      code = 'A'; break;
+    case DOWN_ARROW_KEY:    code = 'B'; break;
+    case RIGHT_ARROW_KEY:   code = 'C'; break;
+    case LEFT_ARROW_KEY:    code = 'D'; break;
+    default:                return;
+    }
+    console_input(0x1B);
+    console_input('[');
+    console_input(code);
 }
 
 static
@@ -104,7 +135,7 @@ uint8_t keyboard_read_character(uint8_t scan)
     return current_keymap->std_table[scan];
 }
 
-void keyboard_handler(struct registers_t *regs)
+static void keyboard_handler(struct trapframe *regs)
 {
     uint8_t scan;
     char chr;
@@ -132,6 +163,8 @@ void keyboard_handler(struct registers_t *regs)
     } else if ((!ext && IN_ARRAY(UNRELEASED(scan), CTRL_SCANCODES)) ||
         (ext && IN_ARRAY(UNRELEASED(scan), EXTENDED_CTRL_SCANCODES))) {
         /* special keys */
+        if (ext && !(scan & RELEASED_KEY))
+            keyboard_arrow(scan);
         keyboard_modifier(scan, ext);
 
     } else {  /* normal keys */
@@ -139,9 +172,8 @@ void keyboard_handler(struct registers_t *regs)
         chr = keyboard_read_character(scan);
         if (control_held && ((chr >= 'a' && chr <= 'z') || (chr >= 'A' && chr <= 'Z')))
             chr &= 0x1F;
-        if (chr) {
-            queue_enqueue(input_buffer, chr);
-        }
+        if (chr)
+            console_input(chr);
         
     }
 }
@@ -149,11 +181,13 @@ void keyboard_handler(struct registers_t *regs)
 /**
  * Sets the irq for the keyboard to work
  */
-void keyboard_start(size_t input_buffer_size)
+void keyboard_start(void)
 {
-    queue_init(input_buffer, input_buffer_size);
     keyboard_set_layout(KEYMAP_DEFAULT);
-    set_int_handler(IRQ(1), keyboard_handler);
+    /* Drop whatever the controller buffered during boot */
+    while (inb(KEYBOARD_STATUS_REGISTER) & OUTPUT_BUFFER_STATUS)
+        inb(KEYBOARD_DATA_PORT);
+    irq_set_handler(1, keyboard_handler);
 }
 
 /* implement a function to deactivate the keyboard */

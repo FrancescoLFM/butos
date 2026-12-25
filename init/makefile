@@ -30,7 +30,7 @@ init.o: init.s $(STAGE2_BIN) $(KERNEL_BIN)
 
 $(EXECUTABLE): $(OBJECTS)
 	$(call color_text,33,"[INIT] Linking del bootloader")
-	$(LD) -T $(LDSCR) $^ -o $@
+	$(LD) --no-warn-rwx-segments -T $(LDSCR) $^ -o $@
 
 $(BINARY): $(EXECUTABLE)
 	$(call color_text,33,"[INIT] Generazione del binario $(BINARY)")

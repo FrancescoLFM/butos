@@ -3,39 +3,28 @@ include ../../toolchain.mk
 FLAGS = -Wall -Wextra -Werror
 FLAGS += -fno-pie -m32
 FLAGS += -g
-FLAGS += -I../. -I../../include/uapi
 
 CFLAGS = $(FLAGS)
 CFLAGS += -MMD -MP
-CFLAGS += -ffreestanding -nostdlib -fno-stack-protector -std=c99 -mgeneral-regs-only
+CFLAGS += -ffreestanding -nostdlib -fno-stack-protector -std=c99 -mgeneral-regs-only -Os
 
 LDSCRIPT = boot.ld
 
-SOURCES_C = startk.c ../cpu/paging.c
-SOURCES_ASM = ../cpu/apaging.s
-
-OBJECTS_C = $(SOURCES_C:.c=.o)
-OBJECTS_ASM = $(SOURCES_ASM:.s=.o)
-
-OBJECTS = $(OBJECTS_C) $(OBJECTS_ASM)
+SOURCES_C = startk.c
+OBJECTS = $(SOURCES_C:.c=.o)
 EXECUTABLE = boot
 BINARY = boot.bin
 
 DEBUG_FILE = debug.dbg
 
-.PHONY=all
-all: $(SOURCES_C) $(SOURCES_ASM) $(BINARY)
+.PHONY: all
+all: $(BINARY)
 
-.c.o:
+%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-.s.o:
-	$(CC) $(FLAGS) -c $< -o $@
-
-
-$(EXECUTABLE): $(OBJECTS)
-	$(CC) $(CFLAGS) $^ -o $@ -T $(LDSCRIPT)
-
+$(EXECUTABLE): $(OBJECTS) $(LDSCRIPT)
+	$(CC) $(CFLAGS) $(OBJECTS) -o $@ -T $(LDSCRIPT)
 
 $(BINARY): $(EXECUTABLE)
 	$(call color_text,32,"[BOOTLOADER] Compilazione terminata")
@@ -43,16 +32,15 @@ $(BINARY): $(EXECUTABLE)
 	$(OBJCOPY) --only-keep-debug $< $(DEBUG_FILE)
 	$(call color_text,32,"[BOOTLOADER] Generazione del binario terminata")
 
-
-.PHONY=clean
+.PHONY: clean
 clean:
-	-rm -f $(OBJECTS) $(OBJECTS_C:.o=.d)
+	-rm -f $(OBJECTS) $(OBJECTS:.o=.d)
 	-rm -f $(EXECUTABLE)
 	-rm -f $(BINARY)
 	-rm -f $(DEBUG_FILE)
 
-.PHONY=disass
+.PHONY: disass
 disass:
 	$(OBJDUMP) -mi386 -d $(EXECUTABLE)
 
--include $(OBJECTS_C:.o=.d)
+-include $(OBJECTS:.o=.d)

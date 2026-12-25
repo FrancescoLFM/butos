@@ -1,5 +1,5 @@
 #include <fs/disk.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 #include <drivers/ata.h>
 #include <drivers/pci.h>
 #include <fs/fat.h>

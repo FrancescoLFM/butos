@@ -1,4 +1,6 @@
 #include <drivers/serial.h>
+#include <drivers/console.h>
+#include <arch/idt.h>
 #include <include/asm.h>
 
 #define DATA        0
@@ -57,4 +59,23 @@ int serial_getc(void)
         return -1;
 
     return inb(SERIAL_COM1 + DATA);
+}
+
+/* COM1 (IRQ 4): received bytes are console input, DEL erases like backspace */
+static void serial_handler(struct trapframe *tf)
+{
+    int c;
+
+    (void) tf;
+    while ((c = serial_getc()) >= 0)
+        console_input(c == 0x7F ? '\b' : (char) c);
+}
+
+void serial_enable_input(void)
+{
+    if (!serial_ok)
+        return;
+    irq_set_handler(4, serial_handler);
+    /* Interrupt on received data */
+    outb(SERIAL_COM1 + INT_ENABLE, 0x01);
 }

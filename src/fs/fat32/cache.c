@@ -1,4 +1,4 @@
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 #include <libs/print.h>
 #include <fs/fat.h>
 
@@ -83,6 +83,29 @@ uint8_t cache_access(cache_t *cache, fat_fs_t *fs, uint32_t sector, uint32_t off
     }
 
     return 0;
+}
+
+uint8_t *cache_block(cache_t *cache, fat_fs_t *fs, uint32_t tag, int write)
+{
+    cache_line_t *line = &cache->lines[tag % cache->cache_size];
+
+    if (!line->valid || line->tag != (int) tag) {
+        if (line->valid) {
+            if (line->dirty && cache->write(fs, line->tag, line->data))
+                printk("Failed to write back cache line: %d\n", (int) (tag % cache->cache_size));
+            kfree(line->data);
+        }
+        line->dirty = 0;
+        line->data = cache->read(fs, tag);
+        line->valid = line->data != NULL;
+        line->tag = line->valid ? (int) tag : -1;
+        if (!line->valid)
+            return NULL;
+    }
+    if (write)
+        line->dirty = 1;
+
+    return line->data;
 }
 
 uint8_t cache_readb(cache_t *cache, fat_fs_t *fs, uint32_t sector, uint32_t offset)

@@ -13,5 +13,7 @@ int serial_present(void);
 void serial_putc(char c);
 /* -1 if no byte is waiting */
 int serial_getc(void);
+/* Feeds received bytes to the console from the COM1 interrupt */
+void serial_enable_input(void);
 
 #endif

@@ -1,6 +1,6 @@
 #include <libs/string.h>
 #include <stdint.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 
 #define CAST(PTR)    ((uint8_t *)(PTR))
 

@@ -3,7 +3,7 @@
 
 #include <include/def.h>
 
-/* Ring buffer with everything the kernel printed (dmesg), mirrored on the serial port */
+/* Ring buffer with everything the kernel printed (dmesg) */
 
 #define KLOG_SIZE   (16 * 1024)
 

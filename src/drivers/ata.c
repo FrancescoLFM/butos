@@ -2,9 +2,9 @@
 #include <include/asm.h>
 #include <libs/print.h>
 #include <libs/string.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 #include <drivers/pci.h>
-#include <cpu/idt.h>
+#include <arch/idt.h>
 
 void switch_compatibily_mode(struct pci_device_info *pci_dev)
 {
