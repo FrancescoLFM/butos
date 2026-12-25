@@ -6,7 +6,8 @@
  *    /etc/rc, runs /test/run instead);
  *  - then keeps a login session on the console: a new session with the
  *    console as controlling terminal running "/bin/sh -l" (argv[0] "-sh") as
- *    root, respawned when it exits;
+ *    root, respawned when it exits (/etc/rc also runs in its own session on
+ *    the console);
  *  - reaps every orphan (pid 1 semantics);
  *  - SIGTERM reboots, SIGUSR1 halts, SIGUSR2 powers off: every process gets
  *    SIGTERM, then SIGKILL, the filesystems are synced and reboot(2) is called.
@@ -133,7 +134,7 @@ static int wait_for(pid_t pid)
     }
 }
 
-static pid_t spawn(const char *path, char *const argv[], int session)
+static pid_t spawn(const char *path, char *const argv[], int login)
 {
     pid_t pid = fork();
 
@@ -143,9 +144,10 @@ static pid_t spawn(const char *path, char *const argv[], int session)
     }
     if (pid == 0) {
         child_setup();
+        /* A new session with the console as its controlling terminal, so the
+           job control signals of the console reach it (init never has one) */
         setsid();
-        if (session) {
-            /* The console becomes the controlling terminal of the new session */
+        {
             int fd = open(CONSOLE, O_RDWR);
 
             if (fd >= 0) {
@@ -156,9 +158,9 @@ static pid_t spawn(const char *path, char *const argv[], int session)
                     close(fd);
             }
             tcsetpgrp(0, getpid());
-            if (chdir(getenv("HOME") ? getenv("HOME") : "/") < 0)
-                (void) !chdir("/");
         }
+        if (login && chdir(getenv("HOME") ? getenv("HOME") : "/") < 0)
+            (void) !chdir("/");
         execv(path, argv);
         fprintf(stderr, "init: can't execute %s: %s\n", path, strerror(errno));
         _exit(127);

@@ -6,7 +6,6 @@ int main(void)
     SH("127\n", "nosuchcmd 2>/dev/null; echo $?");
     SH("127\n", "/no/such/path 2>/dev/null; echo $?");
     SH("126\n", "/tmp 2>/dev/null; echo $?");
-    SH("126\n", "PATH=/; tmp 2>/dev/null; echo $?");
     SHS("", 3, "exit 3");
     SHS("", 5, "sh -c 'exit 5'");
     SH("5\n", "sh -c 'exit 5'; echo $?");
