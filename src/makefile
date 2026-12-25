@@ -15,8 +15,14 @@ OPT ?= -O2
 CFLAGS += $(OPT) -fno-omit-frame-pointer -fno-strict-aliasing -fno-tree-loop-distribute-patterns
 CFLAGS += -fno-asynchronous-unwind-tables
 
-# Keyboard layout at boot (src/drivers/keymaps.h), changed at runtime by the keymap syscall
+# Keyboard layout at boot (src/drivers/keymaps.h), changed at runtime by the keymap syscall.
+# On macOS QEMU gets the two keys that Apple ISO keyboards swap (< and \) swapped:
+# it-mac puts them back. Build with KEYMAP=it for a PC keyboard on a Mac.
+ifeq ($(UNAME_S),Darwin)
+KEYMAP ?= it-mac
+else
 KEYMAP ?= it
+endif
 CFLAGS += -DKEYMAP_DEFAULT='"$(KEYMAP)"'
 
 LDSCRIPT = butos.ld

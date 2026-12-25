@@ -157,8 +157,13 @@ uint8_t keyboard_read_character(uint8_t scan)
 {
     if (scan & RELEASED_KEY)
         return 0;
-    if (altgr_held)
+    if (altgr_held) {
+        /* AltGr+Shift has its own level (AltGr+Shift+è is '{' on the Italian
+         * layout); keys it leaves out behave as with AltGr alone */
+        if (shift_held && current_keymap->altgr_shift_table[scan])
+            return current_keymap->altgr_shift_table[scan];
         return current_keymap->altgr_table[scan];
+    }
     if (shift_held || caps_lock)
         return current_keymap->shift_table[scan];
 

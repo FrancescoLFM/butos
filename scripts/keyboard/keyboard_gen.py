@@ -2,13 +2,17 @@
 Generates src/drivers/keymaps.h from the layouts in this directory:
     python3 keyboard_gen.py *.json > ../../src/drivers/keymaps.h
 Each <name>.json maps scancodes (set 1) to characters for the standard,
-shift and altgr tables; the layout is selected by <name>.
+shift, altgr and (optional) altgr_shift tables; the layout is selected by
+<name>. A key missing from altgr_shift falls back to altgr in the driver.
+A layout with "base": "<other>" starts from the tables of <other>.json and
+overrides only the keys it lists (it-mac.json is it.json with the two keys
+that Apple ISO keyboards swap).
 """
 import json
 import os
 import sys
 
-TABLES = ("standard", "shift", "altgr")
+TABLES = ("standard", "shift", "altgr", "altgr_shift")
 
 
 def keyboard_to_list(table: dict) -> list:
@@ -45,6 +49,22 @@ def c_array(name: str, keys: list) -> str:
     return f"static const uint8_t {name}[256] = {{\n" + "\n".join(lines) + "\n};\n"
 
 
+def load(path: str) -> dict:
+    with open(path, "r") as infile:
+        keyboard = json.load(infile)
+    base = keyboard.pop("base", None)
+    if base is None:
+        return keyboard
+    merged = load(os.path.join(os.path.dirname(path), base + ".json"))
+    for table in TABLES:
+        merged.setdefault(table, {}).update(keyboard.get(table, {}))
+    return merged
+
+
+def c_name(layout: str) -> str:
+    return layout.upper().replace("-", "_")
+
+
 def main(paths: list) -> None:
     layouts = []
 
@@ -54,10 +74,9 @@ def main(paths: list) -> None:
     print("#include <include/def.h>\n")
     for path in sorted(paths):
         name = os.path.splitext(os.path.basename(path))[0]
-        with open(path, "r") as infile:
-            keyboard = json.load(infile)
+        keyboard = load(path)
         for table in TABLES:
-            print(c_array(f"{name.upper()}_{table.upper()}_KEYS", keyboard_to_list(keyboard[table])))
+            print(c_array(f"{c_name(name)}_{table.upper()}_KEYS", keyboard_to_list(keyboard.get(table, {}))))
         layouts.append(name)
 
     print("struct keymap {")
@@ -65,10 +84,11 @@ def main(paths: list) -> None:
     print("    const uint8_t *std_table;")
     print("    const uint8_t *shift_table;")
     print("    const uint8_t *altgr_table;")
+    print("    const uint8_t *altgr_shift_table;")
     print("};\n")
     print("static const struct keymap keymaps[] = {")
     for name in layouts:
-        tables = ", ".join(f"{name.upper()}_{t.upper()}_KEYS" for t in TABLES)
+        tables = ", ".join(f"{c_name(name)}_{t.upper()}_KEYS" for t in TABLES)
         print(f'    {{"{name}", {tables}}},')
     print("};\n")
     print("#endif")
