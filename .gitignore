@@ -9,7 +9,6 @@ bochs*
 *.dbg
 /src/butos
 src/boot/boot
-programs/bin
 graphify-out/
 compile_commands.json
 *.a
@@ -19,6 +18,8 @@ build/
 /userland/init/init
 /userland/example/example
 .claude/worktrees/
+/userland/sh/sh
+/userland/texted/texted
 # Test suites build their programs in place: track only sources and data
 /tests/*/**
 !/tests/*/**/

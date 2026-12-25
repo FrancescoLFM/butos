@@ -1,91 +1,82 @@
-# Butos - a boot capable bare metal program 
-Butos is a **bare metal program** that aspires to be a **framework** for other programs that want to run without an operating system directly in kernel mode. So the ultimate goal is to be able to make it possible to **run other bare metal software**.
+# Butos - a small POSIX-like operating system for i386
+
+Butos started as a bare metal program and is now a small Unix-like operating system for 32-bit x86, booted from a raw disk image in QEMU. It is written from scratch: bootloader, kernel, C library, shell and userland. The one exception is the C compiler, a vendored port of TinyCC. Butos can build programs inside itself, and it can build its own compiler.
 
 ![image](https://user-images.githubusercontent.com/71092108/207573430-31ec90b7-d47c-4c58-ac28-358f6acdce79.png)
+
+## What it has
+
+- **Kernel** (`src/`):
+  - Processes and scheduling: higher-half kernel; ring 3 processes, each with its own address space; preemptive round-robin scheduler; `fork`/`execve`/`waitpid` (also runs `#!` scripts); process groups and sessions.
+  - Signals: POSIX signals with handlers, plus job control.
+  - Memory and CPU: `brk`/`mmap`; FPU/SSE in user space.
+- **Filesystems**: a VFS with a mount table:
+  - FAT32 with long file names, rename, truncate and timestamps.
+  - tmpfs on `/tmp`.
+  - devfs: `/dev/null`, `zero`, `random`, `console`, `tty`, `ttyS0`, `hda`...
+  - procfs: `/proc/<pid>`, `meminfo`, `mounts`...
+- **Terminal**: termios ttys on the VGA console and COM1. They have a line discipline, Ctrl+C/Ctrl+Z, and a VT100/ANSI emulator on the VGA text screen.
+- **libc** (`userland/libc/`): C99 plus a large POSIX subset, written from scratch. It covers stdio, printf/scanf with correctly rounded floats, malloc, signals, setjmp, time, termios, dirent, regex, glob, getopt and an x87 libm. See `doc/libc.md`.
+- **Userland** (`userland/`):
+  - `/bin/sh`: a POSIX shell with job control and line editing (`doc/shell.md`).
+  - `/sbin/init`.
+  - The coreutils: `ls cat cp mv rm mkdir test date wc head tail chmod stat seq` and more.
+  - Text tools: `grep sed sort uniq cut tr diff cmp od hexdump more find xargs expr` and more.
+  - System tools: `ps kill stty df du free mount lsblk lscpu dmesg uname reboot` and more.
+  - `make`.
+  - The full-screen editor `texted`.
+- **Native C compiler**: `tcc` (also `cc`, `c99`, `ar`) runs inside butos, links against the butos libc, and supports `-run` (`doc/tcc.md`).
+
+Design and ABI are described in `doc/design.md`. The syscall numbers and shared structures are in `include/uapi/butos/`.
 
 ## Build
 
 ### Requirements
-**Linux**: install `lib32-glibc`, `qemu`, `dosfstools`, `mtools` (Reference to arch linux packages)
+**Linux**: gcc with 32-bit support (`lib32-glibc`), `qemu`, `dosfstools`, `mtools`.
 
-**macOS**: the system compiler cannot produce i386 ELF binaries, so an `i686-elf` cross toolchain is used automatically:
+**macOS**: an `i686-elf` cross toolchain is used automatically:
 ```
 > brew install i686-elf-gcc dosfstools mtools qemu gdb
 ```
+Override the toolchain prefix with `make CROSS=<prefix>` (see `toolchain.mk`).
 
-The toolchain prefix can be overridden with `make CROSS=<prefix>` (e.g. `make CROSS=i686-elf-` to use a cross compiler on Linux too). See `toolchain.mk`.
-
-### Compile
-Compiling butos is pretty easy, run this command on your shell:
+### Compile and run
 ```
-> make
-```
-### Running
-Run butos in a vm environment with `qemu`:
-```
-> make run
-```
-You can also run qemu in vnc mode:
-```
-> make vnc
-```
-
-### Clean directory
-To clean the building directory run:
-```
+> make            # bootloader, kernel, libc, userland, tcc -> qemu/vhdd.img
+> make run        # boot in QEMU (console also on the terminal through -serial stdio)
+> make vnc        # same, with a VNC display
+> make test       # headless test suite: boots twice, checks the results and runs fsck.fat
+> make debug      # QEMU + gdb (scripts/butos.gdb)
 > make clean
 ```
-### Debug
-To debug butos kernel run:
-```
-> make debug
-```
-`Debug script is located in scripts/butos.gdb`
-### For the nerds
-You can decompile butos kernel running:
-```
-> make disass
-```
-
+Inside butos you log in as root on the console. Try `ls -l /bin`, `ps -ef`, `cat /proc/meminfo`, `texted hello.c`, `cc -o hello hello.c && ./hello`.
 
 ## Project structure
 
 ```
-Built with https://tree.nathanfriend.io/
-
 butos/
-├── init/
-│   ├── include/
-│   ├── libs/
-│   └── mbr/
-└── src/
-    ├── boot/
-    │   └── boot
-    ├── cpu/
-    ├── drivers/
-    ├── fs/
-    ├── include/
-    ├── libs/
-    └── butos
+├── init/               MBR and real-mode loader
+├── src/                kernel
+│   ├── arch/           GDT/TSS, IDT, PIC, PIT, FPU, context switch, user copies
+│   ├── boot/           second stage: paging, jump to the higher-half kernel
+│   ├── mm/             frame allocator, kernel heap, address spaces
+│   ├── proc/           processes, scheduler, signals, ELF exec
+│   ├── fs/             VFS, FAT32, tmpfs, devfs, procfs, pipes
+│   ├── drivers/        VGA + VT emulator, keyboard, tty, serial, ATA, RTC, PCI
+│   ├── sys/            system call table and handlers
+│   └── libs/           kernel string/print/klog
+├── include/uapi/butos/ ABI headers shared by kernel and libc
+├── userland/           libc, init, sh, coreutils, text, sys, devel (make, tcc...), texted
+├── ports/tinycc/       vendored TinyCC with the butos patches
+├── rootfs/             files copied as-is onto the partition (/etc...)
+├── tests/              test suites run by `make test`
+├── scripts/            test runner, compile_commands.json, keyboard layouts, gdb
+└── doc/                design and per-component documentation
 ```
 
-- `init`: contains the real mode **bootloader** for the *second stage butos bootloader*
-    - `include`: contains **macros** for the gnu-as assembler with the goal of making assembly code more readable
-    - `libs`: contains **assembly libraries** with useful *functions* for bootloader operation
-    - `mbr`: contains **Master Boot Record data**
-- `src`: contains the C code of the 32-bit **butos kernel**
-    - `include`: contains some **macros** which can be useful throughout the project
-    - `boot`: contains the **second stage bootloader** which start the kernel
-    - `fs`: contains the **filesystem libraries**
-    - `butos`: contains the **binary** executable of butos
-    - `cpu`: contains **drivers** to handle interrupts and other **cpu features**
-    - `drivers`: contains **drivers** for **hardware** components accessible via the system bus
-    - `libs`: contains the implementation of globally useful **libraries** in the project
-
-Note that the headers are placed in the *same folder* as the source files.
-
-## Documentation
-The `doc/` folder should present the same structure shown before and should contain a `filename.doc` file for each `file.s`, `file.c` and `file.h` in order to make more usable this codebase. At the moment no documentation file has been implemented.
-
-## Scripts
-Writing a bare metal program can be very repetitive. The `script` folder contains useful scripts for automating some jobs. Some are no longer needed, others are still useful at compile time.
+Adding a program: create `userland/<group>/<name>/makefile` with
+```
+PROG = name
+include ../../mk/prog.mk
+```
+and it is built and installed into the image automatically (`doc/libc.md`).
