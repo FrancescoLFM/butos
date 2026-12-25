@@ -131,8 +131,12 @@ mask. The restorer issues `SYS_sigreturn`. The libc always installs handlers wit
   `/dev/ttyS0` are ttys with termios (Linux values in `<butos/termios.h>`): canonical
   mode with editing, ECHO, ISIG (Ctrl+C SIGINT, Ctrl+\ SIGQUIT, Ctrl+Z SIGTSTP to
   the foreground process group), Ctrl+D EOF, raw mode with VMIN/VTIME.
-* VGA output interprets ANSI/VT100: CSI cursor movement (A B C D H f), erase (J K),
-  SGR colors (30-37, 40-47, 90-97, 1, 0), save/restore cursor. 80x25.
+* VGA output interprets ANSI/VT100: CSI cursor movement (A B C D E F G H f d),
+  erase (J K with 0/1/2), insert/delete (L M @ P), SGR colors (30-37, 40-47, 90-97,
+  100-107, 38/48;5 and 38/48;2 mapped to 16 colors, 1, 7, 0), DECSC/DECRC and CSI s/u,
+  `?25h/l`, cursor position reports. 80x25, hardware cursor, bell ignored.
+* The keyboard sends VT100/xterm sequences (arrows, Home, End, PgUp, PgDn, Ins, Del,
+  F1-F12), DEL for Backspace, control codes for Ctrl+key.
 * Keymaps through `ioctl(fd, KDSETKEYMAP, "us")`.
 
 ## System calls
@@ -156,8 +160,7 @@ The harness boots twice (persistence checks) and runs `fsck.fat -n` on the parti
 What the kernel implements today (kernel-core phase) where it differs from or
 details the contract above:
 
-* Source layout: no `proc/wait.c` (wait/exit live in `proc/proc.c`), no `fs/namei.c`
-  (`fs/path.c` normalizes paths), user copy primitives in `arch/uaccess.c` +
+* Source layout: no `proc/wait.c` (wait/exit live in `proc/proc.c`), user copy primitives in `arch/uaccess.c` +
   `arch/usercopy.s`, panic/backtrace in `arch/panic.c`. Wait queues are
   `sleep_on(wq, timeout_ticks)` (returns 0, -EINTR or -ETIMEDOUT) and
   `wake_up(wq)` in `proc/sched.c`. `src/entry.s` is the kernel entry (`_start` at
@@ -172,28 +175,56 @@ details the contract above:
   first); the kernel checks the magic at both places. Without `SA_RESTORER` the
   return address points at the trampoline copied into the frame. The saved EFLAGS
   are sanitized (IOPL 0, IF set).
-* `fork` copies the address space eagerly (no copy-on-write). Heap, anonymous
+* `fork` copies the address space eagerly (no copy-on-write; still the case after the
+  VFS phase). Heap, anonymous
   mmap and stack pages are allocated on first touch; ELF segments are loaded eagerly.
 * `mmap` of a file is a private copy taken at map time (also with `MAP_SHARED`:
   writes never reach the file). `mprotect(PROT_NONE)` denies new faults, but pages
   already mapped stay readable (i386 without PAE has no non-readable present page).
 * The auxiliary vector carries AT_PHDR, AT_PHENT, AT_PHNUM, AT_PAGESZ, AT_ENTRY,
   AT_UID, AT_GID (0), AT_NULL.
-* Interim VFS: dispatch on path prefix (`/dev` → devfs, `/proc` → procfs, anything
-  else → the FAT32 root, `fs/fat32/vfat.c`), no mount table, no vnode cache, no tmpfs
-  (`/tmp` is a FAT32 directory). FAT32 names are 8.3 only (longer names: -ENAMETOOLONG,
-  `getdents` returns them lowercase); rename, truncate and the modification time
-  (set on close/fsync after writes) work. `unlink` of a file that is open returns
-  -EBUSY; `rmdir` of a process's cwd returns -EBUSY. `statvfs`, `fstatvfs`, `mount`,
-  `umount` return -ENOSYS; `link`/`symlink` -EPERM; `readlink` -EINVAL (no links);
-  `chmod`, `fchmod`, `chown` (to 0), `utime` only check that the file exists.
-* devfs: `/dev/console`, `/dev/tty` (the console), `/dev/null`, `/dev/zero`.
-  procfs: `/proc/{self,meminfo,uptime}`, `/proc/<pid>/{status,cmdline}`.
-* Console: VGA text output (no ANSI interpretation yet) mirrored to COM1 (`\n` →
-  `\r\n`), input from the PS/2 keyboard and COM1 (DEL → erase). termios line
-  discipline (ICANON, ECHO/ECHOE/ECHOCTL, ICRNL, ISIG to the foreground process group,
-  VMIN/VTIME, O_NONBLOCK); no `/dev/ttyS0` as a separate tty yet. Arrow keys send
-  `ESC [ A..D`.
+* VFS (`fs/vfs.c`, `fs/namei.c`): refcounted vnodes cached by (mount, inode
+  number), mount table with `/` (FAT32 on the first FAT partition of the boot disk),
+  `/dev` (devfs), `/proc` (procfs), `/tmp` (tmpfs); `mount(2)` accepts `tmpfs`,
+  `procfs`/`proc`, `devfs` and `fat32`/`vfat` (one mount per block device);
+  `umount` fails with EBUSY while files, working directories or sub-mounts are in
+  use. Path walks follow symlinks (ELOOP after 16) and cross mount points both
+  ways. The working directory is a vnode reference; `getcwd` rebuilds the path by
+  walking `..` and searching each parent's entries. `rename` is atomic per filesystem
+  and fails with EXDEV across mounts; `rmdir` of a mount point or of a process's
+  working directory gives EBUSY. Files can be unlinked while open. No permission
+  checks beyond the mode bits (everybody is root): `access(W_OK)` and opening for
+  writing fail with EACCES on files without write bits and EROFS on read-only mounts;
+  `exec` needs an execute bit (EACCES).
+* FAT32: long file names (read and write, UTF-8 at the system call boundary,
+  case-preserving, case-insensitive lookup, `NAME~N` aliases, 255 characters), rename,
+  truncate (holes are zero-filled clusters), modification/creation/access dates from
+  the RTC (access dates have a one day resolution), statvfs. Inode numbers: a
+  directory's first cluster, or the position of a file's short entry (so a renamed
+  file changes inode number). chmod only toggles the read-only attribute (driven by
+  `S_IWUSR`); `link`/`symlink` give EPERM; `chown` accepts only uid/gid 0. Writes go
+  through a 2 MiB sector cache, synced on metadata changes, on the close of a written
+  file, on `fsync`/`sync` and at reboot.
+* tmpfs: regular files (sparse 4 KiB pages), directories, hard and symbolic links,
+  full permission bits and timestamps, limited to half of the RAM.
+* devfs: `null zero full random urandom console tty ttyS0 hda hda<N>` and the links
+  `fd stdin stdout stderr` into `/proc/self/fd`; nothing can be created, chmod/utime
+  are accepted and ignored. `random` and `urandom` are the same xorshift generator
+  reseeded from the TSC (not cryptographic). Block devices are read/write by sector
+  with no cache coherence with a mounted filesystem.
+* procfs: `self`, `<pid>/{status,stat,cmdline,cwd,fd/<n>}`, `meminfo`, `uptime`,
+  `loadavg` (averages always 0.00), `mounts`, `partitions`, `cpuinfo`, `version`,
+  `filesystems`. Files are snapshots taken at open; `cwd` and `fd/<n>` are magic links
+  (opening `fd/<n>` reopens the file, even after unlink, or shares the pipe).
+* Terminals (`drivers/tty.c`): `/dev/console` (VGA through the VT emulator plus COM1;
+  input from the keyboard, and from COM1 while `/dev/ttyS0` is closed) and
+  `/dev/ttyS0` (COM1). termios as in the Terminal section, plus TOSTOP, NOFLSH,
+  IEXTEN (VWERASE, VLNEXT); IXON only drops VSTART/VSTOP (no flow control). Output is
+  synchronous (TCSETSW = TCSETS, TIOCOUTQ is 0); speeds are stored and ignored. A
+  session leader without a controlling terminal acquires the tty it opens unless
+  O_NOCTTY (never pid 1); `TIOCSCTTY` with argument 1 steals it from another session.
+  When the session leader exits, its foreground group gets SIGHUP + SIGCONT and the
+  tty is free again. `TIOCSWINSZ` sends SIGWINCH.
 * Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
 * `printk` writes to the klog ring (`SYS_klog`) and to the console. A kernel panic
   prints registers and a backtrace, then exits QEMU through isa-debug-exit (status
@@ -203,7 +234,7 @@ details the contract above:
 * Temporary `/sbin/init` (`userland/init/`, raw system calls, no libc) until the
   libc-based one: opens `/dev/console` as 0/1/2, runs `/bin/sh /etc/rc` (if both
   exist) or `/test/run`, then respawns `/bin/sh` or just reaps orphans.
-* Tests: raw-syscall programs in `tests/kernel/` (shared runtime in `tests/rt/`,
+* Tests: raw-syscall programs in `tests/kernel/` and `tests/fs/` (shared runtime in `tests/rt/`,
   helpers in `tests/kernel/bin/`), ELF runner `tests/runner/` installed as
   `/test/run`; `tests/makefile` builds every `tests/*/makefile` (target `install`,
   with `ROOT`) into `build/tests/`.

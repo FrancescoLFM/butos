@@ -22,6 +22,8 @@ typedef enum {
 } proc_state_t;
 
 struct process;
+struct vnode;
+struct tty;
 
 struct wait_queue {
     struct process *head;
@@ -57,8 +59,9 @@ struct process {
 
     /* Files */
     struct fdtable fds;
-    char cwd[PATH_MAX];
+    struct vnode *cwd;          /* working directory (referenced), NULL: the root */
     mode_t umask;
+    struct tty *ctty;           /* controlling terminal of its session, NULL if none */
 
     /* Signals */
     struct butos_sigaction sigactions[BUTOS_NSIG];
@@ -109,8 +112,5 @@ int proc_pgrp_exists(pid_t pgid);
 
 /* Sets the name and command line shown by /proc */
 void proc_set_cmdline(struct process *p, int argc, char *const argv[]);
-
-/* Working directory of the running process ("/" in the kernel) */
-const char *proc_cwd(void);
 
 #endif

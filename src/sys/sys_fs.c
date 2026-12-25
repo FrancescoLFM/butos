@@ -8,6 +8,9 @@
 #include <libs/string.h>
 #include <butos/errno.h>
 #include <butos/poll.h>
+#include <butos/ioctl.h>
+#include <butos/mount.h>
+#include <arch/pit.h>
 
 /* Largest kernel bounce buffer for one read/write step */
 #define IO_CHUNK        (64 * 1024)
@@ -15,35 +18,37 @@
 /* Status flags kept in the open file description */
 #define FILE_STATUS     (O_ACCMODE | O_APPEND | O_NONBLOCK | O_SYNC)
 
-/* Copies a user path and makes it absolute against the working directory */
-static int user_path(const char *upath, char *abs)
+/* Copies a user path into a new kernel buffer (PATH_MAX, freed by the caller) */
+static int user_path(const char *upath, char **out)
 {
-    char tmp[PATH_MAX];
-    long len = strncpy_from_user(tmp, upath, sizeof(tmp));
+    char *buf = kalloc(PATH_MAX);
+    long len;
 
-    if (len < 0)
-        return (int) len;
-    if (len == 0)
-        return -ENOENT;
-    if (path_resolve(current->cwd, tmp, abs, PATH_MAX))
-        return -ENAMETOOLONG;
+    if (buf == NULL)
+        return -ENOMEM;
+    len = strncpy_from_user(buf, upath, PATH_MAX);
+    if (len < 0 || len == 0) {
+        kfree(buf);
+        return len < 0 ? (int) len : -ENOENT;
+    }
+    *out = buf;
 
     return 0;
 }
 
 long sys_open(const char *upath, int flags, mode_t mode)
 {
-    char path[PATH_MAX];
     struct file *f;
+    char *path;
     int err, fd;
 
-    err = user_path(upath, path);
+    err = user_path(upath, &path);
     if (err)
         return err;
     err = vfs_open(path, flags, mode & ~current->umask, &f);
+    kfree(path);
     if (err)
         return err;
-    f->flags = flags & FILE_STATUS;
     fd = fd_install(current, f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_put(f);
@@ -394,8 +399,23 @@ long sys_ioctl(int fd, unsigned long request, unsigned long arg)
 {
     struct file *f = fd_get(fd);
 
+    int on;
+
     if (f == NULL)
         return -EBADF;
+    switch (request) {
+    case FIONBIO:
+        if (copy_from_user(&on, (void *) arg, sizeof(on)))
+            return -EFAULT;
+        f->flags = on ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
+        return 0;
+    case FIOCLEX:
+    case FIONCLEX:
+        current->fds.cloexec[fd] = request == FIOCLEX;
+        return 0;
+    default:
+        break;
+    }
     if (f->ops->ioctl == NULL)
         return -ENOTTY;
 
@@ -426,20 +446,31 @@ long sys_getdents(int fd, void *ubuf, size_t size)
     return n;
 }
 
-long sys_stat(const char *upath, void *ust)
+static long do_stat(const char *upath, void *ust, int follow)
 {
-    char path[PATH_MAX];
     struct stat st;
+    char *path;
     int err;
 
-    err = user_path(upath, path);
+    err = user_path(upath, &path);
     if (err)
         return err;
-    err = vfs_stat(path, &st);
+    err = vfs_stat(path, &st, follow);
+    kfree(path);
     if (err)
         return err;
 
-    return copy_to_user(ust, &st, sizeof(st));
+    return copy_to_user(ust, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
+long sys_stat(const char *upath, void *ust)
+{
+    return do_stat(upath, ust, 1);
+}
+
+long sys_lstat(const char *upath, void *ust)
+{
+    return do_stat(upath, ust, 0);
 }
 
 long sys_fstat(int fd, void *ust)
@@ -450,76 +481,122 @@ long sys_fstat(int fd, void *ust)
 
     if (f == NULL)
         return -EBADF;
-    err = f->ops->stat(f, &st);
+    memset(&st, 0, sizeof(st));
+    if (f->ops->stat == NULL) {
+        st.st_mode = f->mode;
+        st.st_nlink = 1;
+        st.st_blksize = 512;
+    } else {
+        err = f->ops->stat(f, &st);
+        if (err)
+            return err;
+    }
+
+    return copy_to_user(ust, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
+/* One path argument: copies it and calls fn */
+static long with_path(const char *upath, int (*fn)(const char *))
+{
+    char *path;
+    int err = user_path(upath, &path);
+
     if (err)
         return err;
+    err = fn(path);
+    kfree(path);
 
-    return copy_to_user(ust, &st, sizeof(st));
+    return err;
+}
+
+/* Two path arguments */
+static long with_paths(const char *ua, const char *ub, int (*fn)(const char *, const char *))
+{
+    char *a, *b;
+    int err = user_path(ua, &a);
+
+    if (err)
+        return err;
+    err = user_path(ub, &b);
+    if (err) {
+        kfree(a);
+        return err;
+    }
+    err = fn(a, b);
+    kfree(a);
+    kfree(b);
+
+    return err;
 }
 
 long sys_access(const char *upath, int mode)
 {
-    char path[PATH_MAX];
-    struct stat st;
+    char *path;
     int err;
 
     if (mode & ~(R_OK | W_OK | X_OK))
         return -EINVAL;
-    err = user_path(upath, path);
+    err = user_path(upath, &path);
     if (err)
         return err;
-    err = vfs_stat(path, &st);
-    if (err)
-        return err;
-    if ((mode & W_OK) && !(st.st_mode & 0222))
-        return -EACCES;
-    if ((mode & X_OK) && !(st.st_mode & 0111))
-        return -EACCES;
+    err = vfs_access(path, mode);
+    kfree(path);
 
-    return 0;
+    return err;
 }
 
 long sys_unlink(const char *upath)
 {
-    char path[PATH_MAX];
-    int err = user_path(upath, path);
-
-    return err ? err : vfs_unlink(path);
+    return with_path(upath, vfs_unlink);
 }
 
 long sys_mkdir(const char *upath, mode_t mode)
 {
-    char path[PATH_MAX];
-    int err = user_path(upath, path);
+    char *path;
+    int err = user_path(upath, &path);
 
-    return err ? err : vfs_mkdir(path, mode & ~current->umask);
+    if (err)
+        return err;
+    err = vfs_mkdir(path, mode & ~current->umask & 07777);
+    kfree(path);
+
+    return err;
 }
 
 long sys_rmdir(const char *upath)
 {
-    char path[PATH_MAX];
-    int err = user_path(upath, path);
-
-    return err ? err : vfs_rmdir(path);
+    return with_path(upath, vfs_rmdir);
 }
 
 long sys_rename(const char *ufrom, const char *uto)
 {
-    char from[PATH_MAX], to[PATH_MAX];
-    int err = user_path(ufrom, from);
+    return with_paths(ufrom, uto, vfs_rename);
+}
 
-    if (!err)
-        err = user_path(uto, to);
+long sys_link(const char *ufrom, const char *uto)
+{
+    return with_paths(ufrom, uto, vfs_link);
+}
 
-    return err ? err : vfs_rename(from, to);
+long sys_symlink(const char *utarget, const char *upath)
+{
+    return with_paths(utarget, upath, vfs_symlink);
 }
 
 long sys_truncate(const char *upath, off_t length)
 {
-    char path[PATH_MAX];
-    int err = user_path(upath, path);
+    char *path;
+    int err;
 
-    return err ? err : vfs_truncate(path, length);
+    if (length < 0)
+        return -EINVAL;
+    err = user_path(upath, &path);
+    if (err)
+        return err;
+    err = vfs_truncate(path, length);
+    kfree(path);
+
+    return err;
 }
 
 long sys_ftruncate(int fd, off_t length)
@@ -528,9 +605,11 @@ long sys_ftruncate(int fd, off_t length)
 
     if (f == NULL)
         return -EBADF;
-    if (f->ops->truncate == NULL || (f->flags & O_ACCMODE) == O_RDONLY)
-        return -EINVAL;
     if (length < 0)
+        return -EINVAL;
+    if ((f->flags & O_ACCMODE) == O_RDONLY)
+        return -EBADF;
+    if (f->ops->truncate == NULL)
         return -EINVAL;
 
     return f->ops->truncate(f, length);
@@ -538,21 +617,7 @@ long sys_ftruncate(int fd, off_t length)
 
 long sys_chdir(const char *upath)
 {
-    char path[PATH_MAX];
-    struct stat st;
-    int err;
-
-    err = user_path(upath, path);
-    if (err)
-        return err;
-    err = vfs_stat(path, &st);
-    if (err)
-        return err;
-    if (!S_ISDIR(st.st_mode))
-        return -ENOTDIR;
-    strcpy(current->cwd, path);
-
-    return 0;
+    return with_path(upath, vfs_chdir);
 }
 
 long sys_fchdir(int fd)
@@ -561,24 +626,25 @@ long sys_fchdir(int fd)
 
     if (f == NULL)
         return -EBADF;
-    if (!S_ISDIR(f->mode) || f->path == NULL)
-        return -ENOTDIR;
-    strncpy(current->cwd, f->path, PATH_MAX - 1);
-    current->cwd[PATH_MAX - 1] = '\0';
 
-    return 0;
+    return vfs_fchdir(f);
 }
 
 long sys_getcwd(char *ubuf, size_t size)
 {
-    size_t len = strlen(current->cwd) + 1;
+    char *buf = kalloc(PATH_MAX);
+    int len;
 
-    if (size < len)
-        return -ERANGE;
-    if (copy_to_user(ubuf, current->cwd, len))
-        return -EFAULT;
+    if (buf == NULL)
+        return -ENOMEM;
+    len = vfs_getcwd(buf, PATH_MAX);
+    if (len > 0 && (size_t) len > size)
+        len = -ERANGE;
+    if (len > 0 && copy_to_user(ubuf, buf, (size_t) len))
+        len = -EFAULT;
+    kfree(buf);
 
-    return (long) len;
+    return len;
 }
 
 long sys_fsync(int fd)
@@ -606,57 +672,157 @@ long sys_umask(mode_t mask)
     return (long) old;
 }
 
-/* FAT has no owners or permission bits: these only check that the file exists */
-static long path_exists(const char *upath)
-{
-    char path[PATH_MAX];
-    struct stat st;
-    int err = user_path(upath, path);
-
-    return err ? err : vfs_stat(path, &st);
-}
-
 long sys_chmod(const char *upath, mode_t mode)
 {
-    (void) mode;
-    return path_exists(upath);
+    struct vattr va = { VA_MODE, mode & 07777, 0, 0 };
+    char *path;
+    int err = user_path(upath, &path);
+
+    if (err)
+        return err;
+    err = vfs_setattr(path, &va);
+    kfree(path);
+
+    return err;
 }
 
 long sys_fchmod(int fd, mode_t mode)
 {
-    (void) mode;
-    return fd_get(fd) != NULL ? 0 : -EBADF;
+    struct vattr va = { VA_MODE, mode & 07777, 0, 0 };
+    struct file *f = fd_get(fd);
+
+    if (f == NULL)
+        return -EBADF;
+    if (f->vnode == NULL)
+        return -EINVAL;
+
+    return vfs_fsetattr(f->vnode, &va);
 }
 
-long sys_utime(const char *upath, const void *times)
+long sys_utime(const char *upath, const void *utimes)
 {
-    (void) times;
-    return path_exists(upath);
+    struct vattr va = { VA_ATIME | VA_MTIME, 0, 0, 0 };
+    struct utimbuf times;
+    char *path;
+    int err;
+
+    if (utimes != NULL) {
+        if (copy_from_user(&times, utimes, sizeof(times)))
+            return -EFAULT;
+        va.atime = (uint32_t) times.actime;
+        va.mtime = (uint32_t) times.modtime;
+    } else {
+        va.atime = va.mtime = time_now();
+    }
+    err = user_path(upath, &path);
+    if (err)
+        return err;
+    err = vfs_setattr(path, &va);
+    kfree(path);
+
+    return err;
 }
 
+/* Everybody is root and files belong to root: only uid/gid 0 (or -1) are accepted */
 long sys_chown(const char *upath, unsigned int uid, unsigned int gid)
 {
-    long err = path_exists(upath);
+    struct stat st;
+    char *path;
+    int err = user_path(upath, &path);
 
+    if (err)
+        return err;
+    err = vfs_stat(path, &st, 1);
+    kfree(path);
     if (err)
         return err;
 
     return (uid == 0 || uid == (unsigned int) -1) && (gid == 0 || gid == (unsigned int) -1) ? 0 : -EPERM;
 }
 
-long sys_readlink(const char *upath, char *buf, size_t size)
+long sys_readlink(const char *upath, char *ubuf, size_t size)
 {
-    long err = path_exists(upath);
+    char *path, *buf;
+    int len;
 
-    (void) buf;
-    (void) size;
-    /* There are no symbolic links */
-    return err ? err : -EINVAL;
+    if ((long) size <= 0)
+        return -EINVAL;
+    len = user_path(upath, &path);
+    if (len)
+        return len;
+    buf = kalloc(PATH_MAX);
+    if (buf == NULL) {
+        kfree(path);
+        return -ENOMEM;
+    }
+    len = vfs_readlink(path, buf, MIN(size, (size_t) PATH_MAX));
+    if (len > 0 && copy_to_user(ubuf, buf, (size_t) len))
+        len = -EFAULT;
+    kfree(buf);
+    kfree(path);
+
+    return len;
 }
 
-long sys_link(const char *from, const char *to)
+long sys_statvfs(const char *upath, void *ubuf)
 {
-    (void) from;
-    (void) to;
-    return -EPERM;
+    struct statvfs st;
+    char *path;
+    int err = user_path(upath, &path);
+
+    if (err)
+        return err;
+    err = vfs_statvfs(path, &st);
+    kfree(path);
+    if (err)
+        return err;
+
+    return copy_to_user(ubuf, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
+long sys_fstatvfs(int fd, void *ubuf)
+{
+    struct file *f = fd_get(fd);
+    struct statvfs st;
+    int err;
+
+    if (f == NULL)
+        return -EBADF;
+    if (f->vnode == NULL)
+        return -ENOSYS;
+    err = vfs_vstatvfs(f->vnode, &st);
+    if (err)
+        return err;
+
+    return copy_to_user(ubuf, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
+long sys_mount(const char *usource, const char *utarget, const char *ufstype, unsigned long flags,
+               const void *data)
+{
+    char *source = NULL, *target = NULL, fstype[16];
+    long len;
+    int err;
+
+    (void) data;
+    len = strncpy_from_user(fstype, ufstype, sizeof(fstype));
+    if (len < 0)
+        return len == -ENAMETOOLONG ? -ENODEV : len;
+    if (usource != NULL) {
+        err = user_path(usource, &source);
+        if (err)
+            return err;
+    }
+    err = user_path(utarget, &target);
+    if (!err)
+        err = vfs_mount(source != NULL ? source : "none", target, fstype, (int) (flags & MS_RDONLY), NULL);
+    kfree(source);
+    kfree(target);
+
+    return err;
+}
+
+long sys_umount(const char *utarget)
+{
+    return with_path(utarget, vfs_umount);
 }
