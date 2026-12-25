@@ -1,0 +1,19 @@
+#!/bin/sh
+# /etc/rc: run once by init at boot, before the login shell.
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+
+# Scratch space
+[ -d /tmp ] || mkdir /tmp 2>/dev/null
+
+# Banner
+if [ -r /etc/motd ]; then
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+    done < /etc/motd
+fi
+
+# Local additions
+if [ -r /etc/rc.local ]; then
+    . /etc/rc.local
+fi
