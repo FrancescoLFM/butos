@@ -1,144 +1,284 @@
-#include <fs/fat.h>
-#include <mm/kheap.h>
-#include <libs/print.h>
+#include <fs/fat32/fat32.h>
+#include <libs/string.h>
+#include <butos/errno.h>
 
-#define FAT_CACHE_SIZE      10
-
-/* The cache only addresses the first FAT, keep the other copies in sync */
-static uint8_t fat_table_write_sector(fat_fs_t *fs, uint32_t lba, uint8_t *buffer)
+uint32_t fat_cluster_lba(struct fat_fs *fs, uint32_t cluster)
 {
-    for (uint32_t i=0; i < fs->table->count; i++)
-        if (write_sector(fs, lba + i * fs->table->size, buffer))
-            return EXIT_FAILURE;
-
-    return EXIT_SUCCESS;
+    return fs->data_start + (cluster - 2) * fs->spc;
 }
 
-fat_table_t *fat_table_init(fat_volume_t *volume)
+int fat_valid_cluster(struct fat_fs *fs, uint32_t cluster)
 {
-    fat_table_t *table;
-
-    table = kalloc(sizeof(*table));
-    if (table == NULL) {
-        puts("Malloc error: not enough space to allocate fat table");
-        return NULL;
-    }
-
-    table->cache = cache_init(FAT_CACHE_SIZE, volume->sector_size, read_sector, fat_table_write_sector);
-    if (table->cache == NULL) {
-        kfree(table);
-        return NULL;
-    }
-
-    return table;
+    return cluster >= 2 && cluster < fs->nclusters + 2;
 }
 
-void fat_table_fini(fat_table_t *table, fat_fs_t *fs)
+uint32_t fat_get(struct fat_fs *fs, uint32_t cluster)
 {
-    cache_flush(table->cache, fs);
-    cache_fini(table->cache);
-    kfree(table);
+    uint32_t byte = cluster * 4;
+    struct buf *b;
+    uint32_t v;
+
+    if (!fat_valid_cluster(fs, cluster))
+        return FAT_BAD;
+    b = bread(fs->bc, fs->fat_start + byte / BLK_SECTOR);
+    if (b == NULL)
+        return FAT_BAD;
+    memcpy(&v, b->data + byte % BLK_SECTOR, 4);
+    brelse(b);
+
+    return v & FAT_MASK;
 }
 
-uint32_t fat_table_access(fat_fs_t *fs, uint32_t cluster, uint32_t data, uint8_t mode)
+int fat_set(struct fat_fs *fs, uint32_t cluster, uint32_t value)
 {
-    uint32_t offset;
+    uint32_t byte = cluster * 4;
+    struct buf *b;
+    uint32_t v;
 
-    offset = cluster * sizeof(uint32_t);
-    if (fs->table->size * fs->volume->sector_size <= offset)
-        return READ_ERROR;
-
-    if (mode == FAT_READ)
-        return cache_readl(fs->table->cache, fs, fs->table->address, offset);
-    else if (mode == FAT_WRITE)
-        cache_writel(fs->table->cache, fs, fs->table->address, offset, data);
+    if (!fat_valid_cluster(fs, cluster))
+        return -EIO;
+    b = bread(fs->bc, fs->fat_start + byte / BLK_SECTOR);
+    if (b == NULL)
+        return -EIO;
+    memcpy(&v, b->data + byte % BLK_SECTOR, 4);
+    /* The top 4 bits are reserved and kept */
+    v = (v & ~FAT_MASK) | (value & FAT_MASK);
+    memcpy(b->data + byte % BLK_SECTOR, &v, 4);
+    bdirty(fs->bc, b);
+    brelse(b);
 
     return 0;
 }
 
-uint32_t fat_table_read(fat_fs_t *fs, uint32_t cluster)
+int fat_alloc(struct fat_fs *fs, uint32_t prev, int zero, uint32_t *out)
 {
-    return fat_table_access(fs, cluster, 0, FAT_READ);
+    uint32_t start = fat_valid_cluster(fs, fs->next_free) ? fs->next_free : 2;
+    uint32_t cluster = 0;
+
+    if (fs->free_count == 0)
+        return -ENOSPC;
+    for (uint32_t i = 0; i < fs->nclusters; i++) {
+        uint32_t c = 2 + (start - 2 + i) % fs->nclusters;
+        uint32_t v = fat_get(fs, c);
+
+        if (v == 0) {
+            cluster = c;
+            break;
+        }
+    }
+    if (cluster == 0) {
+        fs->free_count = 0;
+        return -ENOSPC;
+    }
+    if (fat_set(fs, cluster, FAT_EOC))
+        return -EIO;
+    if (prev != 0 && fat_set(fs, prev, cluster)) {
+        fat_set(fs, cluster, 0);
+        return -EIO;
+    }
+    fs->free_count--;
+    fs->next_free = cluster + 1 < fs->nclusters + 2 ? cluster + 1 : 2;
+    if (zero) {
+        uint32_t lba = fat_cluster_lba(fs, cluster);
+
+        for (uint32_t s = 0; s < fs->spc; s++) {
+            struct buf *b = bget_zero(fs->bc, lba + s);
+
+            if (b == NULL)
+                return -EIO;
+            memset(b->data, 0, BLK_SECTOR);
+            bdirty(fs->bc, b);
+            brelse(b);
+        }
+    }
+    *out = cluster;
+
+    return 0;
 }
 
-void fat_table_write(fat_fs_t *fs, uint32_t cluster, uint32_t content)
+void fat_free_chain(struct fat_fs *fs, uint32_t first)
 {
-    fat_table_access(fs, cluster, content, FAT_WRITE);
+    uint32_t c = first;
+
+    for (uint32_t guard = 0; fat_valid_cluster(fs, c) && guard < fs->nclusters; guard++) {
+        uint32_t next = fat_get(fs, c);
+
+        if (next == 0 || fat_set(fs, c, 0))
+            break;
+        fs->free_count++;
+        if (c < fs->next_free)
+            fs->next_free = c;
+        if (FAT_IS_EOC(next))
+            break;
+        c = next;
+    }
 }
 
-uint32_t free_cluster_count_read(fat_fs_t *fs)
+uint32_t fat_count_free(struct fat_fs *fs)
 {
-    uint32_t count = fs->info.root_cluster;
+    uint32_t count = 0, last = fs->nclusters + 2;
 
-    for (uint32_t i=count; i < fs->volume->cluster_count; i++) {
-        if (fat_table_read(fs, i) == 0) 
-            count++;
+    for (uint32_t sector = 0; sector * 128 < last; sector++) {
+        struct buf *b = bread(fs->bc, fs->fat_start + sector);
+        uint32_t *e;
+
+        if (b == NULL)
+            break;
+        e = (uint32_t *) b->data;
+        for (uint32_t i = 0; i < 128; i++) {
+            uint32_t c = sector * 128 + i;
+
+            if (c >= 2 && c < last && (e[i] & FAT_MASK) == 0)
+                count++;
+        }
+        brelse(b);
     }
 
     return count;
 }
 
-uint32_t first_free_cluster_read(fat_fs_t *fs)
+void fat_node_forget_chain(struct fat_node *n)
 {
-    uint32_t i;
-
-    i = fs->info.root_cluster;
-    while (fat_table_read(fs, i) != 0 && i++ < fs->volume->cluster_count);
-
-    return i;
+    n->hint_idx = n->hint_clu = 0;
+    n->chain_len = n->chain_last = 0;
 }
 
-uint32_t fat_table_alloc_cluster(fat_fs_t *fs, uint32_t content)
+uint32_t fat_node_cluster(struct fat_fs *fs, struct fat_node *n, uint32_t index)
 {
-    if (fs->info.free_cluster_count == 0)
-        return CLUSTER_ALLOC_ERR;
-    
-    for (uint32_t i=fs->info.free_cluster; i < fs->volume->cluster_count; i++)
-        if (fat_table_read(fs, i) == 0) {
-            fat_table_write(fs, i, content);
-            fs->info.free_cluster_count--;
-            fs->info.free_cluster = i;
-            return i;
-        }
+    uint32_t idx = 0, c = n->first;
 
-    return CLUSTER_ALLOC_ERR;
-}
-
-uint32_t cluster_chain_get_len(fat_fs_t *fs, uint32_t start)
-{
-    uint32_t curr;
-    uint32_t len = 0;
-
-    do {
-        curr = fat_table_read(fs, start);
-        start = curr;
-        len++;
-    } while (curr != EOC1 && curr != EOC2 && curr != READ_ERROR);
-
-    return len;
-}
-
-uint32_t cluster_chain_read(fat_fs_t *fs, uint32_t curr, uint32_t index)
-{
-    uint32_t ret;
-
-    do {
-        ret = curr;
-        curr = fat_table_read(fs, curr);
-    } while (index-- && curr != EOC1 && curr != EOC2);
-
-    return ret;
-}
-/* Marks every cluster of the chain starting at start as free */
-void cluster_chain_free(fat_fs_t *fs, uint32_t start)
-{
-    uint32_t cluster, next;
-
-    for (cluster = start; cluster >= 2 && cluster < EOC1; cluster = next) {
-        next = fat_table_read(fs, cluster);
-        fat_table_write(fs, cluster, 0);
-        fs->info.free_cluster_count++;
-        if (cluster < fs->info.free_cluster)
-            fs->info.free_cluster = cluster;
+    if (!fat_valid_cluster(fs, n->first))
+        return 0;
+    if (n->hint_clu != 0 && index >= n->hint_idx) {
+        idx = n->hint_idx;
+        c = n->hint_clu;
     }
+    while (idx < index) {
+        uint32_t next = fat_get(fs, c);
+
+        if (FAT_IS_EOC(next) || !fat_valid_cluster(fs, next))
+            return 0;
+        c = next;
+        idx++;
+    }
+    n->hint_idx = idx;
+    n->hint_clu = c;
+
+    return c;
+}
+
+/* Fills chain_len / chain_last if unknown */
+static int chain_measure(struct fat_fs *fs, struct fat_node *n)
+{
+    uint32_t c = n->first, len = 1;
+
+    if (n->chain_len != 0 || n->first == 0)
+        return 0;
+    if (n->hint_clu != 0) {
+        c = n->hint_clu;
+        len = n->hint_idx + 1;
+    }
+    for (;;) {
+        uint32_t next = fat_get(fs, c);
+
+        if (next == FAT_BAD)
+            return -EIO;
+        if (FAT_IS_EOC(next) || !fat_valid_cluster(fs, next) || len > fs->nclusters)
+            break;
+        c = next;
+        len++;
+    }
+    n->chain_len = len;
+    n->chain_last = c;
+
+    return 0;
+}
+
+int fat_node_reserve(struct fat_fs *fs, struct fat_node *n, uint32_t bytes)
+{
+    uint32_t needed = (bytes + fs->cbytes - 1) / fs->cbytes;     /* bytes < 2 GiB */
+    uint32_t old_len, old_last;
+    int err;
+
+    err = chain_measure(fs, n);
+    if (err)
+        return err;
+    old_len = n->first ? n->chain_len : 0;
+    old_last = n->chain_last;
+    if (needed <= old_len)
+        return 0;
+    if (needed - old_len > fs->free_count)
+        return -ENOSPC;
+    while ((n->first ? n->chain_len : 0) < needed) {
+        uint32_t c;
+
+        err = fat_alloc(fs, n->first ? n->chain_last : 0, 1, &c);
+        if (err)
+            break;
+        if (n->first == 0) {
+            n->first = c;
+            n->chain_len = 1;
+        } else {
+            n->chain_len++;
+        }
+        n->chain_last = c;
+    }
+    if (err) {
+        /* Give back what this call took */
+        if (old_len == 0) {
+            if (n->first)
+                fat_free_chain(fs, n->first);
+            n->first = 0;
+            fat_node_forget_chain(n);
+        } else {
+            fat_node_shrink(fs, n, old_len);
+            n->chain_last = old_last;
+        }
+        return err;
+    }
+
+    return 0;
+}
+
+int fat_node_shrink(struct fat_fs *fs, struct fat_node *n, uint32_t keep)
+{
+    uint32_t c, next;
+
+    if (n->first == 0)
+        return 0;
+    if (keep == 0) {
+        fat_free_chain(fs, n->first);
+        n->first = 0;
+        fat_node_forget_chain(n);
+        return 0;
+    }
+    c = fat_node_cluster(fs, n, keep - 1);
+    if (c == 0)
+        return 0;
+    next = fat_get(fs, c);
+    if (next == FAT_BAD)
+        return -EIO;
+    if (!FAT_IS_EOC(next)) {
+        if (fat_set(fs, c, FAT_EOC))
+            return -EIO;
+        fat_free_chain(fs, next);
+    }
+    n->chain_len = keep;
+    n->chain_last = c;
+
+    return 0;
+}
+
+int fat_slot_pos(struct fat_fs *fs, struct fat_node *dir, uint32_t slot, uint32_t *lba, uint32_t *off)
+{
+    uint32_t per_cluster = fs->cbytes / FAT_SLOT_SIZE;
+    uint32_t c = fat_node_cluster(fs, dir, slot / per_cluster);
+    uint32_t byte = (slot % per_cluster) * FAT_SLOT_SIZE;
+
+    if (c == 0)
+        return -ENOENT;
+    *lba = fat_cluster_lba(fs, c) + byte / BLK_SECTOR;
+    *off = byte % BLK_SECTOR;
+
+    return 0;
 }

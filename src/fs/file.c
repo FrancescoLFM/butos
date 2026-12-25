@@ -1,4 +1,5 @@
 #include <fs/file.h>
+#include <fs/vfs.h>
 #include <proc/proc.h>
 #include <mm/kheap.h>
 #include <libs/string.h>
@@ -38,13 +39,15 @@ void file_put(struct file *f)
         return;
     if (f->ops->close != NULL)
         f->ops->close(f);
+    if (f->vnode != NULL)
+        vnode_put(f->vnode);
     kfree(f->path);
     kfree(f);
 }
 
 int file_seekable(struct file *f)
 {
-    return S_ISREG(f->mode) || S_ISDIR(f->mode) || S_ISBLK(f->mode);
+    return S_ISREG(f->mode) || S_ISDIR(f->mode) || S_ISBLK(f->mode) || S_ISLNK(f->mode);
 }
 
 int fd_install(struct process *p, struct file *f, int minfd, int cloexec)
