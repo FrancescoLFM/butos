@@ -150,4 +150,80 @@ static __attribute__((unused)) int file_is(const char *path, const char *content
     return ok;
 }
 
+/* Runs argv with stdin from in_path (NULL: /dev/null) and stdout to
+   out_path (created/truncated): returns the exit status, -1 on errors */
+static __attribute__((unused)) int run_redir(const char *in_path, const char *out_path, char *const argv[])
+{
+    pid_t pid = fork();
+    int st;
+
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        int in = open(in_path ? in_path : "/dev/null", O_RDONLY);
+        int out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (in < 0 || out < 0)
+            _exit(126);
+        dup2(in, 0);
+        dup2(out, 1);
+        close(in);
+        close(out);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    if (waitpid(pid, &st, 0) < 0)
+        return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
+#define REDIR(in, out, ...) run_redir(in, out, (char *const[]){ __VA_ARGS__, NULL })
+
+/* Writes len bytes (binary fixtures) */
+static __attribute__((unused)) int write_bytes(const char *path, const void *data, size_t len)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    const char *p = data;
+
+    if (fd < 0)
+        return -1;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        p += n;
+        len -= (size_t) n;
+    }
+    return close(fd);
+}
+
+/* Byte-wise comparison of two files: 1 when equal */
+static __attribute__((unused)) int same_files(const char *a, const char *b)
+{
+    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), same = fa >= 0 && fb >= 0;
+    static char ba[8192], bb[8192];
+
+    while (same) {
+        ssize_t na = read(fa, ba, sizeof ba), nb = 0;
+        while (nb < na) {
+            ssize_t k = read(fb, bb + nb, (size_t) (na - nb));
+            if (k <= 0)
+                break;
+            nb += k;
+        }
+        if (na != nb || memcmp(ba, bb, (size_t) na) != 0)
+            same = 0;
+        if (na <= 0) {
+            same = same && read(fb, bb, 1) == 0;
+            break;
+        }
+    }
+    if (fa >= 0)
+        close(fa);
+    if (fb >= 0)
+        close(fb);
+    return same;
+}
+
 #endif
