@@ -33,3 +33,4 @@ build/
 /tests/libc/bin/*
 !/tests/libc/bin/*.c
 /userland/example/example
+.claude/worktrees/
