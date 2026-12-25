@@ -34,3 +34,11 @@ build/
 !/tests/libc/bin/*.c
 /userland/example/example
 .claude/worktrees/
+/tests/tcc/*
+!/tests/tcc/*.c
+!/tests/tcc/*.h
+!/tests/tcc/makefile
+!/tests/tcc/data/
+/userland/devel/cc/cc
+/userland/devel/c99/c99
+/userland/devel/ar/ar

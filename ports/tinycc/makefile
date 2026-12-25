@@ -11,10 +11,11 @@
 #                   builds libtcc1.a and can check that code compiles with tcc
 #   host/lib/       its CONFIG_TCCDIR, installed as /usr/lib/tcc: tcc's
 #                   headers (include/), libtcc1.a, runmain.o (for -run)
-#   selfsrc/        the sources of tcc with 8.3 file names, for compiling tcc
-#                   inside butos (tests/tcc)
+#   selfsrc/        the sources of tcc, config.h and rtsyms.c, for compiling
+#                   tcc inside butos (tests/tcc)
 #
-# Targets: all, install (DESTDIR), selfsrc, clean.
+# Targets: all, install (DESTDIR), selfsrc, check-libc (compile the libc
+# with the host tcc), clean.
 
 ROOT ?= $(abspath ../..)
 include $(ROOT)/userland/mk/libc.mk
@@ -46,10 +47,11 @@ LIBTCC1_OBJS := $(addprefix $(TCCDIR)/obj/,$(LIBTCC1_OBJS))
 TCC_HEADERS = float.h stdalign.h stdarg.h stdatomic.h stdbool.h stddef.h \
               stdnoreturn.h tccdefs.h tgmath.h varargs.h
 
-# tcc sources needed for a ONE_SOURCE i386 build; two have long names
+# tcc sources needed for a ONE_SOURCE i386 build (self-hosting test)
 SELF_SRCS = tcc.c tcc.h libtcc.c libtcc.h tccpp.c tccgen.c tccdbg.c tccelf.c \
-            tccasm.c tccrun.c tcctools.c tcctok.h i386-gen.c i386-asm.c \
-            i386-asm.h i386-tok.h elf.h dwarf.h stab.h stab.def
+            tccasm.c tccrun.c tcctools.c tcctok.h i386-gen.c i386-link.c \
+            i386-asm.c i386-asm.h i386-tok.h elf.h dwarf.h stab.h stab.def \
+            tccdefs_.h
 
 .PHONY: all
 all: $(B)/tcc $(TCCDIR)/libtcc1.a $(TCCDIR)/runmain.o
@@ -140,12 +142,25 @@ $(B)/selfsrc/.stamp: $(SRC)/tccdefs_.h $(B)/rtsyms.c $(TOP)/config/config.h
 	rm -rf $(B)/selfsrc
 	mkdir -p $(B)/selfsrc
 	cd $(SRC) && cp $(SELF_SRCS) $(B)/selfsrc/
-	sed 's/"i386-link\.c"/"i386lnk.c"/' $(SRC)/libtcc.c > $(B)/selfsrc/libtcc.c
-	sed 's/"tccdefs_\.h"/"tccdefs.h"/' $(SRC)/tccpp.c > $(B)/selfsrc/tccpp.c
-	cp $(SRC)/i386-link.c $(B)/selfsrc/i386lnk.c
-	cp $(SRC)/tccdefs_.h $(B)/selfsrc/tccdefs.h
 	cp $(TOP)/config/config.h $(B)/rtsyms.c $(B)/selfsrc/
 	touch $@
+
+# --- libc check ---------------------------------------------------------
+
+# Compiles every libc source with the host i386-tcc (objects discarded).
+# src/math/math.c is skipped: its x87 inline asm uses the "t"/"u"
+# constraints, which tcc does not implement.
+LIBC_TCC_SKIP = $(LIBC)/src/math/math.c
+LIBC_TCC_SRCS = $(filter-out $(LIBC_TCC_SKIP),$(wildcard $(LIBC)/src/*/*.c))
+
+.PHONY: check-libc
+check-libc: $(HOSTTCC) $(TCCDIR)/include/.stamp
+	mkdir -p $(B)/libc-check
+	for c in $(LIBC_TCC_SRCS); do \
+	    $(HOSTTCC) -fno-builtin -I$(LIBC)/src -c $$c -o $(B)/libc-check/obj.o || exit 1; \
+	done
+	rm -rf $(B)/libc-check
+	@echo "libc: $(words $(LIBC_TCC_SRCS)) sources compiled with tcc"
 
 # --- install ---------------------------------------------------------------
 
