@@ -1,0 +1,25 @@
+# built programs (userland/sys/<prog>/<prog>)
+/clear/clear
+/df/df
+/dmesg/dmesg
+/du/du
+/free/free
+/halt/halt
+/hostname/hostname
+/kill/kill
+/loadkeys/loadkeys
+/lsblk/lsblk
+/lscpu/lscpu
+/mount/mount
+/poweroff/poweroff
+/ps/ps
+/reboot/reboot
+/shutdown/shutdown
+/stty/stty
+/sync/sync
+/time/time
+/umount/umount
+/uname/uname
+/uptime/uptime
+/watch/watch
+/which/which
