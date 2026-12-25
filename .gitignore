@@ -32,3 +32,6 @@ build/
 !/tests/**/data/**
 !/tests/**/*.expect
 !/tests/**/*.txt
+/userland/devel/cc/cc
+/userland/devel/c99/c99
+/userland/devel/ar/ar
