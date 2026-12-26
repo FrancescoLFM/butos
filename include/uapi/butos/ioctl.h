@@ -19,6 +19,9 @@
 #define TIOCNOTTY       0x5422
 #define FIONBIO         0x5421  /* const int *: nonzero sets O_NONBLOCK */
 #define TIOCGSID        0x5429  /* pid_t *: session of the terminal */
+#define TIOCGPTN        0x80045430u /* unsigned *: number of the pty of this master (/dev/pts/<n>) */
+#define TIOCSPTLCK      0x40045431  /* const int *: nonzero locks the slave, new ones are locked */
+#define TIOCGPTLCK      0x80045439u /* int * */
 #define FIONCLEX        0x5450
 #define FIOCLEX         0x5451
 

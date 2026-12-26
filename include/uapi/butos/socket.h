@@ -36,6 +36,7 @@ typedef unsigned int        __b_socklen_t;
 #define MSG_EOR         0x80    /* ignored */
 #define MSG_WAITALL     0x100
 #define MSG_NOSIGNAL    0x4000
+#define MSG_CMSG_CLOEXEC 0x40000000 /* recvmsg: received descriptors close on exec */
 
 /* shutdown */
 #define SHUT_RD         0
@@ -91,9 +92,32 @@ struct msghdr {
     __b_socklen_t   msg_namelen;
     struct iovec   *msg_iov;
     unsigned long   msg_iovlen;
-    void           *msg_control;    /* no control messages: recvmsg sets the length to 0 */
+    void           *msg_control;    /* struct cmsghdr records, AF_UNIX only */
     unsigned long   msg_controllen;
     int             msg_flags;
 };
+
+/* Control messages: SOL_SOCKET / SCM_RIGHTS carries an array of descriptors */
+struct cmsghdr {
+    unsigned long   cmsg_len;       /* with this header, without the padding */
+    int             cmsg_level;
+    int             cmsg_type;
+};
+
+#define SCM_RIGHTS      1
+#define SCM_MAX_FD      64          /* descriptors in one message */
+
+#define CMSG_ALIGN(n)   (((n) + sizeof(long) - 1) & ~(sizeof(long) - 1))
+#define CMSG_LEN(n)     (sizeof(struct cmsghdr) + (n))
+#define CMSG_SPACE(n)   (CMSG_ALIGN(n) + sizeof(struct cmsghdr))
+#define CMSG_DATA(c)    ((unsigned char *) ((struct cmsghdr *) (c) + 1))
+#define CMSG_FIRSTHDR(m) \
+    ((m)->msg_controllen >= sizeof(struct cmsghdr) ? (struct cmsghdr *) (m)->msg_control : (struct cmsghdr *) 0)
+#define __CMSG_LEFT(m, c) \
+    ((unsigned long) ((unsigned char *) (m)->msg_control + (m)->msg_controllen - (unsigned char *) (c)))
+#define CMSG_NXTHDR(m, c) \
+    ((c)->cmsg_len < sizeof(struct cmsghdr) || (c)->cmsg_len > __CMSG_LEFT(m, c) || \
+     __CMSG_LEFT(m, c) < CMSG_ALIGN((c)->cmsg_len) + sizeof(struct cmsghdr) ? (struct cmsghdr *) 0 : \
+     (struct cmsghdr *) ((unsigned char *) (c) + CMSG_ALIGN((c)->cmsg_len)))
 
 #endif

@@ -13,12 +13,12 @@
 - permessi reali: utenti e gruppi, bit di esecuzione su FAT32 (oggi tutti i file risultano eseguibili)
 - swapping
 - più di un core: SMP, multithreading (pthread nella libc)
-- rete: `SCM_RIGHTS`, pty, window scaling e SACK, IPv6, altri driver (virtio-net, rtl8139)
+- rete: window scaling e SACK, IPv6, altri driver (virtio-net, rtl8139)
 - ACPI completo invece del power-off specifico di QEMU
 
 ## Userland
 - `awk` completo (se non presente), `vi`, `less`, `tar`, `gzip`, `patch`
-- server telnet (serve il pty), TLS in `httpd`, controllo delle revoche in `wget`, CGI in `httpd`
+- password e `login` (oggi `telnetd` apre una shell di root a chiunque), un server SSH, TLS in `httpd`, controllo delle revoche in `wget`, CGI in `httpd`
 - fusi orari e locale nella libc, `SA_SIGINFO`, `sigaltstack`
 - shell: espansione della history (`!!`, `fc`), array
 

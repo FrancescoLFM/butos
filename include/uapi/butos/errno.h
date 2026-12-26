@@ -65,6 +65,7 @@
 #define ENOBUFS        105
 #define EISCONN        106
 #define ENOTCONN       107
+#define ETOOMANYREFS   109
 #define ETIMEDOUT      110
 #define ECONNREFUSED   111
 #define EHOSTUNREACH   113

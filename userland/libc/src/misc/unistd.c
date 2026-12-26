@@ -21,34 +21,42 @@ int isatty(int fd)
     return ioctl(fd, TCGETS, &t) == 0;
 }
 
+/* Looks for the device node of a terminal in a directory: 1 if it's there */
+static int find_tty(const char *dir, const struct stat *st, char *path, size_t size)
+{
+    struct stat dst;
+    struct dirent *de;
+    DIR *d = opendir(dir);
+    int found = 0;
+
+    if (!d)
+        return 0;
+    while (!found && (de = readdir(d))) {
+        if (de->d_name[0] == '.')
+            continue;
+        snprintf(path, size, "%s/%s", dir, de->d_name);
+        /* lstat: not /dev/stdin and the like */
+        found = lstat(path, &dst) == 0 && S_ISCHR(dst.st_mode) && dst.st_rdev == st->st_rdev &&
+                dst.st_ino == st->st_ino;
+    }
+    closedir(d);
+    return found;
+}
+
 int ttyname_r(int fd, char *buf, size_t size)
 {
-    struct stat st, dst;
-    DIR *d;
-    struct dirent *de;
+    struct stat st;
     char path[PATH_MAX];
 
     if (!isatty(fd))
         return errno == EBADF ? EBADF : ENOTTY;
     if (fstat(fd, &st) < 0)
         return errno;
-    /* look for the device node in /dev */
-    d = opendir("/dev");
-    if (d) {
-        while ((de = readdir(d))) {
-            if (de->d_name[0] == '.')
-                continue;
-            snprintf(path, sizeof path, "/dev/%s", de->d_name);
-            if (stat(path, &dst) == 0 && S_ISCHR(dst.st_mode) && dst.st_rdev == st.st_rdev &&
-                dst.st_ino == st.st_ino) {
-                closedir(d);
-                if (strlen(path) >= size)
-                    return ERANGE;
-                strcpy(buf, path);
-                return 0;
-            }
-        }
-        closedir(d);
+    if (find_tty("/dev", &st, path, sizeof path) || find_tty("/dev/pts", &st, path, sizeof path)) {
+        if (strlen(path) >= size)
+            return ERANGE;
+        strcpy(buf, path);
+        return 0;
     }
     if (size < sizeof "/dev/console")
         return ERANGE;

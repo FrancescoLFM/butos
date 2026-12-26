@@ -26,7 +26,8 @@
  *
  * Instances: tty_console (/dev/console: VGA through the VT100 emulator and
  * COM1, input from the PS/2 keyboard and from COM1 while /dev/ttyS0 is
- * closed) and tty_serial (/dev/ttyS0: COM1 only).
+ * closed), tty_serial (/dev/ttyS0: COM1 only) and the slaves of the pseudo
+ * terminals (/dev/pts/<n>, drivers/pty.c).
  */
 
 #define TTY_BUF     4096
@@ -35,6 +36,12 @@ struct tty {
     const char *name;
     /* Writes processed output to the device (interrupts off) */
     void (*output)(struct tty *t, const char *buf, size_t n);
+    /* How many bytes output takes now; NULL: any number, at once */
+    size_t (*room)(struct tty *t);
+    /* The last descriptor was closed (may free the tty); NULL: nothing to do */
+    void (*closed)(struct tty *t);
+    uint32_t rdev;              /* device number */
+    int hung;                   /* hung up for good: EOF for readers, -EIO for the rest */
     struct termios tios;
     struct winsize ws;
     pid_t pgrp;                 /* foreground process group, 0 if none */
@@ -50,6 +57,7 @@ struct tty {
     int line_column;            /* column where the line being edited starts */
     int opens;
     struct wait_queue read_wait;
+    struct wait_queue room_wait;    /* writers waiting for room in the output or in the input */
 };
 
 extern struct tty tty_console;
@@ -68,5 +76,14 @@ int tty_open(struct tty *t, struct file *f);
 int tty_open_ctty(struct file *f);
 /* The session leader sid exited: hang up its terminal */
 void tty_session_exit(struct tty *t, pid_t sid);
+
+/* For drivers whose input and output can fill up (pseudo terminals) */
+/* Bytes tty_input can take without losing any */
+size_t tty_input_room(struct tty *t);
+void tty_wake_room(struct tty *t);
+/* The device is gone: SIGHUP to its session, no more input or output */
+void tty_hangup(struct tty *t);
+/* ioctl; master: on behalf of the other side, which job control doesn't concern */
+int tty_control(struct tty *t, unsigned long request, unsigned long arg, int master);
 
 #endif

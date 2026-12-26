@@ -41,11 +41,11 @@ int memcmp(const void *s1, const void *s2, size_t n)
     const uint8_t *s1_ = s1;
     const uint8_t *s2_ = s2;
 
-    while (n-->0 && *s1_ == *s2_) {
-        s1_++;
-        s2_++;
-    }
-    return *s1_ - *s2_;
+    for (; n > 0; n--, s1_++, s2_++)
+        if (*s1_ != *s2_)
+            return *s1_ - *s2_;
+
+    return 0;
 }
 
 void *memchr(const void *s, int c, size_t n)

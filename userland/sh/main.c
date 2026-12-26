@@ -194,8 +194,11 @@ static void main_loop(struct source *src)
             flushall();
         }
         n = parse_command(&p);
-        if (n == PARSE_EOF)
+        if (n == PARSE_EOF) {
+            /* The end of the input may be a hangup: its trap comes first */
+            traps_run_pending();
             break;
+        }
         if (n == PARSE_ERROR) {
             if (!opt.interactive)
                 sh_exit(2);

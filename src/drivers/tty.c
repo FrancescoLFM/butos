@@ -118,6 +118,23 @@ static void wake_readers(struct tty *t)
     wake_up(&poll_wait);
 }
 
+void tty_wake_room(struct tty *t)
+{
+    wake_up(&t->room_wait);
+    wake_up(&poll_wait);
+}
+
+size_t tty_input_room(struct tty *t)
+{
+    if (!(t->tios.c_lflag & ICANON))
+        return TTY_BUF - t->rcount;
+    /* An endless line isn't worth waiting for: nobody can read it before its end */
+    if (t->rcount == 0)
+        return t->line_len + 1 < TTY_BUF ? TTY_BUF - 1 - t->line_len : 1;
+
+    return t->rcount + t->line_len + 1 < TTY_BUF ? TTY_BUF - 1 - t->rcount - t->line_len : 0;
+}
+
 static void push(struct tty *t, uint16_t c)
 {
     if (t->rcount < TTY_BUF) {
@@ -132,6 +149,8 @@ static void flush_input(struct tty *t)
     t->rhead = 0;
     t->line_len = 0;
     t->lnext = 0;
+    if (t->room != NULL)
+        tty_wake_room(t);
 }
 
 static void commit_line(struct tty *t)
@@ -356,6 +375,26 @@ void tty_session_exit(struct tty *t, pid_t sid)
     }
 }
 
+void tty_hangup(struct tty *t)
+{
+    pid_t sid = t->sid, pgrp = t->pgrp;
+    uint32_t flags = irq_save();
+
+    t->hung = 1;
+    if (sid > 0) {
+        clear_ctty(t, sid);
+        for (struct process *p = proc_list; p != NULL; p = p->next_all) {
+            if (p->sid == sid && (p->pid == sid || (pgrp > 0 && p->pgid == pgrp))) {
+                signal_send(p, SIGHUP);
+                signal_send(p, SIGCONT);
+            }
+        }
+    }
+    wake_readers(t);
+    tty_wake_room(t);
+    irq_restore(flags);
+}
+
 /* ---- file ops ---- */
 
 static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
@@ -375,6 +414,10 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
     flags = irq_save();
     if (t->tios.c_lflag & ICANON) {
         while (t->rcount == 0) {
+            if (t->hung) {
+                irq_restore(flags);
+                return 0;
+            }
             if (f->flags & O_NONBLOCK) {
                 irq_restore(flags);
                 return -EAGAIN;
@@ -396,6 +439,8 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
                 break;
         }
         irq_restore(flags);
+        if (t->room != NULL)
+            tty_wake_room(t);
         return (ssize_t) done;
     }
 
@@ -403,7 +448,9 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
         unsigned vmin = t->tios.c_cc[VMIN], vtime = t->tios.c_cc[VTIME];
         uint32_t tmo = vtime * (BUTOS_HZ / 10);
 
-        if (f->flags & O_NONBLOCK) {
+        if (t->hung) {
+            /* Only what is left */
+        } else if (f->flags & O_NONBLOCK) {
             if (t->rcount == 0) {
                 irq_restore(flags);
                 return -EAGAIN;
@@ -419,7 +466,7 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
         } else if (vmin > 0) {
             size_t want = MIN((size_t) vmin, n);
 
-            while (t->rcount < want) {
+            while (t->rcount < want && !t->hung) {
                 err = sleep_on(&t->read_wait, (vtime > 0 && t->rcount > 0) ? tmo : 0);
                 if (err == -EINTR) {
                     if (t->rcount > 0)
@@ -441,6 +488,8 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
         }
     }
     irq_restore(flags);
+    if (t->room != NULL)
+        tty_wake_room(t);
 
     return (ssize_t) done;
 }
@@ -461,8 +510,22 @@ static ssize_t tty_write(struct file *f, const void *buf, size_t n, off_t *pos)
         size_t chunk = MIN(n - done, (size_t) 256);
         uint32_t flags = irq_save();
 
-        process_out(t, in + done, chunk);
+        err = t->hung ? -EIO : 0;
+        if (!err && t->room != NULL) {
+            /* A newline may take two bytes */
+            chunk = MIN(chunk, t->room(t) / 2);
+            if (chunk == 0) {
+                if (f->flags & O_NONBLOCK)
+                    err = -EAGAIN;
+                else if (sleep_on(&t->room_wait, 0) == -EINTR)
+                    err = -ERESTARTSYS;
+            }
+        }
+        if (!err)
+            process_out(t, in + done, chunk);
         irq_restore(flags);
+        if (err)
+            return done ? (ssize_t) done : err;
         done += chunk;
     }
 
@@ -505,15 +568,16 @@ static int put_int(unsigned long arg, int v)
     return copy_to_user((void *) arg, &v, sizeof(v)) ? -EFAULT : 0;
 }
 
-static int tty_ioctl(struct file *f, unsigned long request, unsigned long arg)
+int tty_control(struct tty *t, unsigned long request, unsigned long arg, int master)
 {
-    struct tty *t = f->priv;
     struct process *p = current;
     struct winsize ws;
     char name[16];
     pid_t pgrp;
     int err;
 
+    if (t->hung)
+        return -EIO;
     switch (request) {
     case TCGETS:
         return copy_to_user((void *) arg, &t->tios, sizeof(t->tios)) ? -EFAULT : 0;
@@ -561,11 +625,11 @@ static int tty_ioctl(struct file *f, unsigned long request, unsigned long arg)
         t->ws = ws;
         return 0;
     case TIOCGPGRP:
-        if (p->ctty != t)
+        if (p->ctty != t && !master)
             return -ENOTTY;
         return copy_to_user((void *) arg, &t->pgrp, sizeof(t->pgrp)) ? -EFAULT : 0;
     case TIOCGSID:
-        if (p->ctty != t)
+        if (p->ctty != t && !master)
             return -ENOTTY;
         return copy_to_user((void *) arg, &t->sid, sizeof(t->sid)) ? -EFAULT : 0;
     case TIOCSPGRP:
@@ -583,6 +647,8 @@ static int tty_ioctl(struct file *f, unsigned long request, unsigned long arg)
         t->pgrp = pgrp;
         return 0;
     case TIOCSCTTY:
+        if (master)
+            return -ENOTTY;
         if (p->ctty == t)
             return 0;
         if (p->pid != p->sid || p->ctty != NULL)
@@ -628,15 +694,24 @@ static int tty_ioctl(struct file *f, unsigned long request, unsigned long arg)
     }
 }
 
+static int tty_ioctl(struct file *f, unsigned long request, unsigned long arg)
+{
+    return tty_control(f->priv, request, arg, 0);
+}
+
 static int tty_poll(struct file *f, int events)
 {
     struct tty *t = f->priv;
-    int revents = POLLOUT;
+    int revents = 0;
 
-    if (t->rcount > 0)
+    if (t->rcount > 0 || t->hung)
         revents |= POLLIN;
+    if (t->hung)
+        revents |= POLLHUP;
+    else if (t->room == NULL || t->room(t) >= 2)
+        revents |= POLLOUT;
 
-    return revents & events;
+    return revents & (events | POLLHUP);
 }
 
 static void tty_close(struct file *f)
@@ -645,6 +720,8 @@ static void tty_close(struct file *f)
 
     if (t->opens > 0)
         t->opens--;
+    if (t->opens == 0 && t->closed != NULL)
+        t->closed(t);
 }
 
 static const struct file_ops tty_file_ops = {

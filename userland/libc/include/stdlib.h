@@ -101,6 +101,7 @@ int         posix_openpt(int);
 int         grantpt(int);
 int         unlockpt(int);
 char       *ptsname(int);
+int         ptsname_r(int, char *, size_t);
 long        a64l(const char *);
 char       *l64a(long);
 char       *ecvt(double, int, int *__b_restrict, int *__b_restrict);

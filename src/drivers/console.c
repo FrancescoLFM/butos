@@ -29,7 +29,9 @@ static void vt_reply(const char *s)
 void console_init(void)
 {
     tty_init(&tty_console, "console", console_output, VGA_ROWS, VGA_COLS);
+    tty_console.rdev = (5 << 8) | 1;
     tty_init(&tty_serial, "ttyS0", serial_output, 24, 80);
+    tty_serial.rdev = (4 << 8) | 64;
     vga_open();
     vt_init();
     vt_set_reply(vt_reply);

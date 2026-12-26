@@ -1278,7 +1278,7 @@ static int can_send(const struct tcpcb *tp)
 }
 
 static ssize_t tcp_send(struct socket *so, const void *buf, size_t n, int mflags,
-                        const struct sockaddr *addr, size_t len)
+                        const struct sockaddr *addr, size_t len, struct fdlist **fds)
 {
     struct tcpcb *tp = so->pcb;
     const uint8_t *in = buf;
@@ -1286,6 +1286,7 @@ static ssize_t tcp_send(struct socket *so, const void *buf, size_t n, int mflags
     size_t done = 0;
     int err = 0;
 
+    (void) fds;
     (void) addr; (void) len;    /* ignored on a connection */
     while (done < n) {
         size_t put;
@@ -1318,12 +1319,13 @@ static ssize_t tcp_send(struct socket *so, const void *buf, size_t n, int mflags
 }
 
 static ssize_t tcp_recv(struct socket *so, void *buf, size_t n, int mflags,
-                        struct sockaddr_storage *from, size_t *fromlen, int *msg_flags)
+                        struct sockaddr_storage *from, size_t *fromlen, int *msg_flags, struct fdlist **fds)
 {
     struct tcpcb *tp = so->pcb;
     uint32_t start = ticks, flags = net_lock(), win;
     ssize_t ret = 0;
 
+    (void) fds;
     (void) from; (void) fromlen; (void) msg_flags;
     if (tp->state == T_LISTEN || (tp->state == T_CLOSED && tp->fport == 0 && so->err == 0))
         ret = -ENOTCONN;

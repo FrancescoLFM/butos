@@ -162,7 +162,9 @@ The native compiler uses the installed tree directly:
 * `fcntl` record locks always succeed (`F_GETLK` reports `F_UNLCK`), `flock`
   is a no-op; `setitimer` only supports `ITIMER_REAL` with second resolution
   (it is built on `alarm`).
-* `crypt` does not hash; `posix_openpt`/`grantpt` are `ENOSYS`.
+* `crypt` does not hash.
+* `grantpt` has nothing to do: every process is root. `<pty.h>` has `openpty`,
+  `forkpty` and `login_tty`.
 * Patterns with backreferences use only the backtracking matcher, bounded by
   a step budget (exotic patterns may be cut short); POSIX rules for which
   subexpression gets which text are approximated by "first path in priority

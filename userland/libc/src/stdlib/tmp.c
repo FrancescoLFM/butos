@@ -285,34 +285,6 @@ int getsubopt(char **opt, char *const *keys, char **val)
     return -1;
 }
 
-int posix_openpt(int flags)
-{
-    (void) flags;
-    errno = ENOSYS;
-    return -1;
-}
-
-int grantpt(int fd)
-{
-    (void) fd;
-    errno = ENOSYS;
-    return -1;
-}
-
-int unlockpt(int fd)
-{
-    (void) fd;
-    errno = ENOSYS;
-    return -1;
-}
-
-char *ptsname(int fd)
-{
-    (void) fd;
-    errno = ENOSYS;
-    return NULL;
-}
-
 int getloadavg(double *a, int n)
 {
     int i;

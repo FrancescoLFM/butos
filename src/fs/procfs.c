@@ -578,7 +578,7 @@ static int gen_process(struct text *t, struct pnode *n)
         pid_t tpgid = -1;
 
         if (p->ctty != NULL) {
-            tty_nr = p->ctty == &tty_console ? (5 << 8) | 1 : (4 << 8) | 64;
+            tty_nr = p->ctty->rdev;
             tpgid = p->ctty->pgrp;
         }
         add(t, "%d (%s) %c %d %d %d %u %d 0 0 0 0 0 %u %u %u %u 20 0 1 0 %u %u %u\n", p->pid, p->name,

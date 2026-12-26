@@ -63,6 +63,7 @@ static const struct { int num; const char *msg; } errors[] = {
     { ECONNRESET, "Connection reset by peer" },
     { ENOBUFS, "No buffer space available" },
     { ENOTCONN, "Socket not connected" },
+    { ETOOMANYREFS, "Too many descriptors in transit" },
     { EHOSTUNREACH, "Host is unreachable" },
     { ENETUNREACH, "Network unreachable" },
     { EADDRINUSE, "Address in use" },

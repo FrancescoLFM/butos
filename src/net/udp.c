@@ -341,7 +341,7 @@ static int in_send_locked(struct inpcb *pcb, const void *buf, size_t n, uint32_t
 }
 
 static ssize_t in_send(struct socket *so, const void *buf, size_t n, int mflags,
-                       const struct sockaddr *addr, size_t len)
+                       const struct sockaddr *addr, size_t len, struct fdlist **fds)
 {
     const struct sockaddr_in *sin = (const struct sockaddr_in *) addr;
     struct inpcb *pcb = so->pcb;
@@ -349,6 +349,7 @@ static ssize_t in_send(struct socket *so, const void *buf, size_t n, int mflags,
     uint16_t dport = pcb->fport;
     int err = sock_error(so);
 
+    (void) fds;
     (void) mflags;
     if (err)
         return err;
@@ -375,13 +376,14 @@ static ssize_t in_send(struct socket *so, const void *buf, size_t n, int mflags,
 }
 
 static ssize_t in_recv(struct socket *so, void *buf, size_t n, int mflags,
-                       struct sockaddr_storage *from, size_t *fromlen, int *msg_flags)
+                       struct sockaddr_storage *from, size_t *fromlen, int *msg_flags, struct fdlist **fds)
 {
     struct inpcb *pcb = so->pcb;
     uint32_t start = ticks, flags = net_lock();
     ssize_t ret;
     struct pbuf *p;
 
+    (void) fds;
     while (pcb->queue == NULL) {
         ret = sock_error(so);
         if (ret == 0 && (pcb->shut & (1 << SHUT_RD)))

@@ -208,7 +208,7 @@ details the contract above:
   file, on `fsync`/`sync` and at reboot.
 * tmpfs: regular files (sparse 4 KiB pages), directories, hard and symbolic links,
   full permission bits and timestamps, limited to half of the RAM.
-* devfs: `null zero full random urandom console tty ttyS0 hda hda<N>` and the links
+* devfs: `null zero full random urandom console tty ttyS0 ptmx hda hda<N>`, `pts/<n>` and the links
   `fd stdin stdout stderr` into `/proc/self/fd`; nothing can be created, chmod/utime
   are accepted and ignored. `random` and `urandom` are the same ChaCha20
   generator, fit for keys (sources in doc/tls.md). Block devices are read/write by sector
@@ -226,12 +226,25 @@ details the contract above:
   O_NOCTTY (never pid 1); `TIOCSCTTY` with argument 1 steals it from another session.
   When the session leader exits, its foreground group gets SIGHUP + SIGCONT and the
   tty is free again. `TIOCSWINSZ` sends SIGWINCH.
+* Pseudo terminals (`drivers/pty.c`), up to 64: `/dev/ptmx` and `/dev/pts/<n>`. The slave
+  is a tty, locked until `TIOCSPTLCK` like on Linux; what it writes waits in a 64 KiB
+  ring and writers block when it's full (echo that doesn't fit is lost). Reading the
+  master gives EIO once every slave descriptor is closed; closing the master hangs the
+  slave up (SIGHUP + SIGCONT to the session leader and the foreground group, reads give
+  end of file, writes EIO). No packet mode.
 * Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
 * Sockets (`net/`): AF_UNIX (stream, datagram, `socketpair`, names in tmpfs, since FAT32
-  has no socket files, or in the abstract namespace; no SCM_RIGHTS) and AF_INET (stream, datagram, raw). `poll`,
+  has no socket files, or in the abstract namespace) and AF_INET (stream, datagram, raw). `poll`,
   `readv`/`writev`, `O_NONBLOCK`, SO_RCVTIMEO/SO_SNDTIMEO, SO_REUSEADDR, SO_BROADCAST,
   SO_KEEPALIVE, SO_BINDTODEVICE, SO_ERROR work; SO_LINGER only with a zero time (reset);
   SO_SNDBUF and the RCVBUF of streams are fixed at 64 KiB. No MSG_OOB, no IPv6.
+* SCM_RIGHTS (the only control message, AF_UNIX only): up to 64 descriptors in a message and
+  1024 in transit in the system (ETOOMANYREFS). On a stream they are received with the
+  first byte they were sent with, and a read never joins data sent with different ones.
+  Sockets that are only reachable from each other's queues are found by a mark and sweep
+  (`unix_gc`) whenever an AF_UNIX socket is closed.
+* `telnetd`: a root shell for whoever connects, without a password (there are none) and in
+  clear text. Never started by the system.
 * IPv4: loopback and one Ethernet driver (Intel 8254x, `eth0`), ARP, static routes,
   fragmentation and reassembly, ICMP echo and errors. No forwarding, no multicast.
 * TCP: RFC 9293 with NewReno congestion control, RFC 6298 retransmission timer (200 ms

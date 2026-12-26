@@ -1,9 +1,11 @@
 #include <fs/devfs.h>
 #include <fs/vfs.h>
 #include <fs/blk.h>
+#include <drivers/pty.h>
 #include <drivers/tty.h>
 #include <arch/pit.h>
 #include <mm/kheap.h>
+#include <libs/print.h>
 #include <libs/random.h>
 #include <libs/string.h>
 #include <butos/errno.h>
@@ -13,9 +15,11 @@
 
 #define DEVFS_MAX   (16 + BLK_MAX)
 #define ROOT_INO    1
+/* /dev/pts/<n>, there is no struct dev_node for them */
+#define PTS_INO     1000
 
 enum dev_kind {
-    DEV_NULL, DEV_ZERO, DEV_FULL, DEV_RANDOM, DEV_CONSOLE, DEV_TTY, DEV_TTYS0, DEV_BLOCK, DEV_LINK,
+    DEV_NULL, DEV_ZERO, DEV_FULL, DEV_RANDOM, DEV_CONSOLE, DEV_TTY, DEV_TTYS0, DEV_BLOCK, DEV_LINK, DEV_PTMX, DEV_PTS,
 };
 
 struct dev_node {
@@ -59,6 +63,8 @@ static void build_nodes(void)
     add_node("tty", DEV_TTY, S_IFCHR | 0666, (5 << 8) | 0, NULL, NULL);
     add_node("console", DEV_CONSOLE, S_IFCHR | 0600, (5 << 8) | 1, NULL, NULL);
     add_node("ttyS0", DEV_TTYS0, S_IFCHR | 0660, (4 << 8) | 64, NULL, NULL);
+    add_node("ptmx", DEV_PTMX, S_IFCHR | 0666, (5 << 8) | 2, NULL, NULL);
+    add_node("pts", DEV_PTS, S_IFDIR | 0755, 0, NULL, NULL);
     for (int i = 0; i < blk_count(); i++) {
         struct blk_device *b = blk_at(i);
 
@@ -215,8 +221,44 @@ static int node_vnode(struct mount *m, size_t idx, struct vnode **out)
     return 0;
 }
 
+static int is_pts_dir(struct vnode *vp)
+{
+    struct dev_node *n = vp->priv;
+
+    return n != NULL && n->kind == DEV_PTS;
+}
+
+static int pts_lookup(struct vnode *dir, const char *name, struct vnode **out)
+{
+    char again[8];
+    struct vnode *vp;
+    int n = 0;
+
+    if (!strcmp(name, "..")) {
+        *out = vnode_get(dir->mnt->root);
+        return 0;
+    }
+    for (const char *p = name; *p >= '0' && *p <= '9' && n < PTY_MAX; p++)
+        n = n * 10 + (*p - '0');
+    ksnprintf(again, sizeof(again), "%d", n);
+    if (strcmp(again, name) || !pty_exists(n))
+        return -ENOENT;
+    vp = vnode_find(dir->mnt, PTS_INO + (uint32_t) n);
+    if (vp == NULL) {
+        vp = vnode_new(dir->mnt, PTS_INO + (uint32_t) n, S_IFCHR | 0620, &devfs_vnode_ops, NULL);
+        if (vp == NULL)
+            return -ENOMEM;
+        vp->rdev = (PTY_MAJOR << 8) | (uint32_t) n;
+    }
+    *out = vp;
+
+    return 0;
+}
+
 static int devfs_lookup(struct vnode *dir, const char *name, struct vnode **out)
 {
+    if (is_pts_dir(dir))
+        return pts_lookup(dir, name, out);
     for (size_t i = 0; i < nnodes; i++)
         if (!strcmp(nodes[i].name, name))
             return node_vnode(dir->mnt, i, out);
@@ -226,7 +268,17 @@ static int devfs_lookup(struct vnode *dir, const char *name, struct vnode **out)
 
 static int devfs_readdir(struct vnode *dir, off_t *pos, filldir_t fill, void *ctx)
 {
-    (void) dir;
+    if (is_pts_dir(dir)) {
+        for (int i = (int) (*pos - 2); i < PTY_MAX; i++) {
+            char name[8];
+
+            ksnprintf(name, sizeof(name), "%d", i);
+            if (pty_exists(i) && fill(ctx, name, PTS_INO + (uint32_t) i, DT_CHR, (off_t) i + 3))
+                break;
+            *pos = (off_t) i + 3;
+        }
+        return 0;
+    }
     for (size_t i = (size_t) (*pos - 2); i < nnodes; i++) {
         if (fill(ctx, nodes[i].name, (uint32_t) i + 2, mode_to_dtype(nodes[i].mode), (off_t) i + 3))
             break;
@@ -250,7 +302,7 @@ static int devfs_getattr(struct vnode *vp, struct stat *st)
 {
     struct dev_node *n = vp->priv;
 
-    st->st_nlink = vp->ino == ROOT_INO ? 2 : 1;
+    st->st_nlink = S_ISDIR(vp->mode) ? 2 : 1;
     st->st_blksize = 1024;
     st->st_atime = st->st_mtime = st->st_ctime = (__b_time_t) mount_time;
     if (n != NULL && n->kind == DEV_BLOCK) {
@@ -273,7 +325,9 @@ static int devfs_open(struct vnode *vp, struct file *f)
 {
     struct dev_node *n = vp->priv;
 
-    if (n == NULL)
+    if (vp->ino >= PTS_INO)
+        return pty_open_slave((int) (vp->ino - PTS_INO), f);
+    if (S_ISDIR(vp->mode))
         return 0;
     switch (n->kind) {
     case DEV_NULL:
@@ -294,6 +348,8 @@ static int devfs_open(struct vnode *vp, struct file *f)
         return tty_open(&tty_serial, f);
     case DEV_TTY:
         return tty_open_ctty(f);
+    case DEV_PTMX:
+        return pty_open_master(f);
     case DEV_BLOCK:
         f->ops = &blk_ops;
         f->priv = n->blk;

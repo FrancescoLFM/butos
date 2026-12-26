@@ -1,5 +1,6 @@
 #include <net/socket.h>
 #include <net/net.h>
+#include <net/fdlist.h>
 #include <net/inet.h>
 #include <proc/signal.h>
 #include <arch/cpu.h>
@@ -120,13 +121,13 @@ int sock_error(struct socket *so)
 }
 
 ssize_t sock_send(struct socket *so, const void *buf, size_t n, int flags,
-                  const struct sockaddr *addr, size_t len)
+                  const struct sockaddr *addr, size_t len, struct fdlist **fds)
 {
     ssize_t r;
 
     if (flags & MSG_OOB)
         return -EOPNOTSUPP;
-    r = so->ops->send(so, buf, n, flags, addr, len);
+    r = so->ops->send(so, buf, n, flags, addr, len, fds);
     if (r == -EPIPE && !(flags & MSG_NOSIGNAL))
         signal_send(current, SIGPIPE);
 
@@ -134,10 +135,12 @@ ssize_t sock_send(struct socket *so, const void *buf, size_t n, int flags,
 }
 
 ssize_t sock_recv(struct socket *so, void *buf, size_t n, int flags,
-                  struct sockaddr_storage *from, size_t *fromlen, int *msg_flags)
+                  struct sockaddr_storage *from, size_t *fromlen, int *msg_flags, struct fdlist **fds)
 {
     struct sockaddr_storage ss;
+    struct fdlist *list = NULL;
     size_t sslen;
+    ssize_t r;
     int mf;
 
     if (flags & MSG_OOB)
@@ -151,7 +154,13 @@ ssize_t sock_recv(struct socket *so, void *buf, size_t n, int flags,
     *fromlen = 0;
     *msg_flags = 0;
 
-    return so->ops->recv(so, buf, n, flags, from, fromlen, msg_flags);
+    r = so->ops->recv(so, buf, n, flags, from, fromlen, msg_flags, &list);
+    if (fds != NULL)
+        *fds = list;
+    else
+        fdlist_free(list);
+
+    return r;
 }
 
 /* ---- options ---- */
@@ -315,13 +324,13 @@ static int msg_flags_of(struct file *f)
 static ssize_t sockf_read(struct file *f, void *buf, size_t n, off_t *pos)
 {
     (void) pos;
-    return sock_recv(f->priv, buf, n, msg_flags_of(f), NULL, NULL, NULL);
+    return sock_recv(f->priv, buf, n, msg_flags_of(f), NULL, NULL, NULL, NULL);
 }
 
 static ssize_t sockf_write(struct file *f, const void *buf, size_t n, off_t *pos)
 {
     (void) pos;
-    return sock_send(f->priv, buf, n, msg_flags_of(f), NULL, 0);
+    return sock_send(f->priv, buf, n, msg_flags_of(f), NULL, 0, NULL);
 }
 
 static int sockf_ioctl(struct file *f, unsigned long request, unsigned long arg)
@@ -370,7 +379,9 @@ static const struct file_ops sock_file_ops = {
 
 struct file *sock_file(struct socket *so, int flags)
 {
-    return file_alloc(&sock_file_ops, O_RDWR | (flags & SOCK_NONBLOCK), S_IFSOCK | 0777, so, NULL);
+    so->file = file_alloc(&sock_file_ops, O_RDWR | (flags & SOCK_NONBLOCK), S_IFSOCK | 0777, so, NULL);
+
+    return so->file;
 }
 
 struct socket *sock_of(struct file *f)

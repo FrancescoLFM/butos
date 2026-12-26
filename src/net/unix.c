@@ -7,6 +7,11 @@
  * no such files) or strings of the abstract namespace (sun_path[0] == 0),
  * which vanish with the socket.
  *
+ * Messages may carry open files (SCM_RIGHTS), which stay referenced while
+ * they are queued: on a datagram, or on a stream at the position of the bytes
+ * they came with. A socket can end up queued only on sockets that nobody can
+ * reach anymore, itself included: unix_gc finds those.
+ *
  * Nothing here runs from interrupts and the kernel is not preemptible, so
  * no locking is needed: only sock_wait gives up the CPU, and afterwards
  * the peer must be looked at again because it may be gone.
@@ -15,6 +20,7 @@
 #include <net/socket.h>
 #include <net/net.h>
 #include <net/ring.h>
+#include <net/fdlist.h>
 #include <fs/vfs.h>
 #include <proc/proc.h>
 #include <arch/pit.h>
@@ -27,11 +33,14 @@
 
 /* Offset of sun_path in struct sockaddr_un */
 #define PATH_OFFSET     sizeof(__b_sa_family_t)
+/* Files that can be queued in the whole system */
+#define TRANSIT_MAX     1024
 
 enum ustate { U_IDLE, U_LISTEN, U_CONNECTED, U_CLOSED };
 
 struct umsg {
     struct umsg *next;
+    struct fdlist *fds;
     struct sockaddr_un from;
     size_t fromlen;
     size_t len;
@@ -51,15 +60,21 @@ struct usock {
     struct vnode *vnode;        /* file it is bound to */
 
     struct ring rx;             /* streams */
+    uint32_t rx_pos;            /* position in the stream of the first byte of rx */
+    struct fdlist *fds;         /* files that came with the bytes of rx, in order */
     struct umsg *msgs, **msgs_tail;
     size_t msg_bytes;           /* datagrams */
 
     struct usock *pending;      /* listening: connections to accept, oldest first */
     struct usock *pending_next;
     int npending, backlog;
+
+    int transit;                /* times its own file is queued somewhere */
+    int mark;                   /* unix_gc */
 };
 
 static struct usock *usocks;
+static int files_in_transit, sockets_in_transit;
 
 static struct usock *usock_new(struct socket *so)
 {
@@ -79,6 +94,165 @@ static struct usock *usock_new(struct socket *so)
 static int unix_create(struct socket *so)
 {
     return usock_new(so) != NULL ? 0 : -ENOMEM;
+}
+
+/* ---- open files in transit ---- */
+
+/* Lists to free, chained; freeing one may close sockets with more of them */
+static struct fdlist *doomed;
+static int gc_wanted, reaping;
+
+static struct usock *usock_of(struct file *f)
+{
+    struct socket *so = sock_of(f);
+
+    return so != NULL && so->domain == AF_UNIX ? so->pcb : NULL;
+}
+
+/* The files of l enter (1) or leave (-1) a queue */
+static void count_transit(struct fdlist *l, int by)
+{
+    if (l == NULL)
+        return;
+    files_in_transit += by * l->n;
+    for (int i = 0; i < l->n; i++) {
+        struct usock *u = usock_of(l->files[i]);
+
+        if (u != NULL) {
+            u->transit += by;
+            sockets_in_transit += by;
+        }
+    }
+}
+
+static void doom(struct fdlist *l)
+{
+    l->next = doomed;
+    doomed = l;
+}
+
+/* The files queued on u are not going to be received */
+static void doom_queue(struct usock *u)
+{
+    while (u->fds != NULL) {
+        struct fdlist *l = u->fds;
+
+        u->fds = l->next;
+        count_transit(l, -1);
+        doom(l);
+    }
+    for (struct umsg *m = u->msgs; m != NULL; m = m->next) {
+        if (m->fds != NULL) {
+            count_transit(m->fds, -1);
+            doom(m->fds);
+            m->fds = NULL;
+        }
+    }
+}
+
+static int mark_list(struct fdlist *l)
+{
+    int found = 0;
+
+    for (int i = 0; l != NULL && i < l->n; i++) {
+        struct usock *u = usock_of(l->files[i]);
+
+        if (u != NULL && !u->mark)
+            found = u->mark = 1;
+    }
+
+    return found;
+}
+
+/*
+ * Empties the queues of the sockets that can't be reached. Reachable are
+ * those with a reference besides the ones of the queues, and those queued on
+ * a reachable one, or on a connection waiting to be accepted by it.
+ */
+static void unix_gc(void)
+{
+    int again;
+
+    for (struct usock *u = usocks; u != NULL; u = u->next)
+        u->mark = u->so->file != NULL && u->so->file->refcount > u->transit;
+    do {
+        again = 0;
+        for (struct usock *u = usocks; u != NULL; u = u->next) {
+            if (u->mark != 1)
+                continue;
+            u->mark = 2;        /* queues seen */
+            for (struct fdlist *l = u->fds; l != NULL; l = l->next)
+                again |= mark_list(l);
+            for (struct umsg *m = u->msgs; m != NULL; m = m->next)
+                again |= mark_list(m->fds);
+            for (struct usock *p = u->pending; p != NULL; p = p->pending_next)
+                if (!p->mark)
+                    again = p->mark = 1;
+        }
+    } while (again);
+    for (struct usock *u = usocks; u != NULL; u = u->next)
+        if (!u->mark)
+            doom_queue(u);
+}
+
+/* Drops what is doomed. Closing a file here may doom more: it waits for its turn
+   instead of nesting, however long the chain of sockets is */
+static void reap(void)
+{
+    if (reaping)
+        return;
+    reaping = 1;
+    while (doomed != NULL || gc_wanted) {
+        struct fdlist *l = doomed;
+
+        if (l == NULL) {
+            gc_wanted = 0;
+            if (sockets_in_transit > 0)
+                unix_gc();
+            continue;
+        }
+        doomed = l->next;
+        for (int i = 0; i < l->n; i++)
+            file_put(l->files[i]);
+        kfree(l);
+    }
+    reaping = 0;
+}
+
+void fdlist_free(struct fdlist *l)
+{
+    if (l == NULL)
+        return;
+    doom(l);
+    reap();
+}
+
+/* For MSG_PEEK: the files are received, and stay in the queue */
+static struct fdlist *fdlist_copy(const struct fdlist *l)
+{
+    struct fdlist *c = kalloc(sizeof(*c));
+
+    if (c != NULL) {
+        *c = *l;
+        for (int i = 0; i < c->n; i++)
+            file_get(c->files[i]);
+    }
+
+    return c;
+}
+
+/* Whether the files of l (may be NULL) can be queued now */
+static int check_transit(struct fdlist *l)
+{
+    if (l == NULL)
+        return 0;
+    if (files_in_transit + l->n > TRANSIT_MAX) {
+        /* Perhaps nobody can reach them anymore */
+        gc_wanted = 1;
+        reap();
+    }
+
+    return files_in_transit + l->n > TRANSIT_MAX ? -ETOOMANYREFS : 0;
 }
 
 /* ---- names ---- */
@@ -192,6 +366,7 @@ static int unix_getname(struct socket *so, struct sockaddr_storage *ss, int peer
 
 static void drop_messages(struct usock *u)
 {
+    doom_queue(u);
     while (u->msgs != NULL) {
         struct umsg *m = u->msgs;
 
@@ -242,6 +417,9 @@ static void unix_close(struct socket *so)
     ring_free(&u->rx);
     vnode_put(u->vnode);
     kfree(u);
+    /* It may have been the last way to reach the sockets of a cycle */
+    gc_wanted = 1;
+    reap();
 }
 
 static int unix_pair(struct socket *sa, struct socket *sb)
@@ -364,7 +542,7 @@ static int stream_accept(struct socket *so, struct socket **out, int flags)
 }
 
 static ssize_t stream_send(struct socket *so, const void *buf, size_t n, int flags,
-                           const struct sockaddr *addr, size_t len)
+                           const struct sockaddr *addr, size_t len, struct fdlist **fds)
 {
     struct usock *u = so->pcb;
     const uint8_t *in = buf;
@@ -380,12 +558,29 @@ static ssize_t stream_send(struct socket *so, const void *buf, size_t n, int fla
         size_t put;
         int err;
 
+        /* First, because it may close sockets, the peer too */
+        err = check_transit(fds != NULL ? *fds : NULL);
+        if (err)
+            return err;
         if (u->peer == NULL || (u->shut & (1 << SHUT_WR))) {
             err = sock_error(so);
             return done ? (ssize_t) done : err ? err : -EPIPE;
         }
         put = ring_put(&u->peer->rx, in + done, n - done);
         if (put > 0) {
+            if (fds != NULL && *fds != NULL) {
+                /* They go with the first bytes */
+                struct fdlist *l = *fds, **tail = &u->peer->fds;
+
+                l->pos = u->peer->rx_pos + (uint32_t) (u->peer->rx.len - put);
+                l->len = put;
+                l->next = NULL;
+                while (*tail != NULL)
+                    tail = &(*tail)->next;
+                *tail = l;
+                count_transit(l, 1);
+                *fds = NULL;
+            }
             done += put;
             sock_wake(u->peer->so);
             continue;
@@ -399,10 +594,11 @@ static ssize_t stream_send(struct socket *so, const void *buf, size_t n, int fla
 }
 
 static ssize_t stream_recv(struct socket *so, void *buf, size_t n, int flags,
-                           struct sockaddr_storage *from, size_t *fromlen, int *msg_flags)
+                           struct sockaddr_storage *from, size_t *fromlen, int *msg_flags, struct fdlist **fds)
 {
     struct usock *u = so->pcb;
     uint32_t start = ticks;
+    struct fdlist *l;
 
     (void) from; (void) fromlen; (void) msg_flags;
     if (u->state == U_IDLE || u->state == U_LISTEN)
@@ -420,9 +616,25 @@ static ssize_t stream_recv(struct socket *so, void *buf, size_t n, int flags,
         if (err)
             return err;
     }
+    /* Files come with the first byte they were sent with, and data sent with
+       different files is never put together */
+    l = u->fds;
+    if (l != NULL && l->pos != u->rx_pos) {
+        n = MIN(n, (size_t) (l->pos - u->rx_pos));
+    } else if (l != NULL) {
+        n = MIN(n, l->len);
+        if (flags & MSG_PEEK) {
+            *fds = fdlist_copy(l);
+        } else {
+            u->fds = l->next;
+            count_transit(l, -1);
+            *fds = l;
+        }
+    }
     n = ring_peek(&u->rx, 0, buf, n);
     if (!(flags & MSG_PEEK)) {
         ring_drop(&u->rx, n);
+        u->rx_pos += (uint32_t) n;
         if (u->peer != NULL)
             sock_wake(u->peer->so);
     }
@@ -484,7 +696,7 @@ static int dgram_room(struct usock *to, size_t n)
 }
 
 static ssize_t dgram_send(struct socket *so, const void *buf, size_t n, int flags,
-                          const struct sockaddr *addr, size_t len)
+                          const struct sockaddr *addr, size_t len, struct fdlist **fds)
 {
     struct usock *u = so->pcb, *to;
     uint32_t start = ticks;
@@ -497,6 +709,8 @@ static ssize_t dgram_send(struct socket *so, const void *buf, size_t n, int flag
         return -EPIPE;
     for (;;) {
         err = sock_error(so);
+        if (!err)
+            err = check_transit(fds != NULL ? *fds : NULL);
         if (err)
             return err;
         if (addr != NULL) {
@@ -523,6 +737,12 @@ static ssize_t dgram_send(struct socket *so, const void *buf, size_t n, int flag
     if (m == NULL)
         return -ENOBUFS;
     m->next = NULL;
+    m->fds = NULL;
+    if (fds != NULL) {
+        m->fds = *fds;
+        *fds = NULL;
+        count_transit(m->fds, 1);
+    }
     m->len = n;
     m->fromlen = u->namelen ? put_name(u, &m->from) : 0;
     memcpy(m->data, buf, n);
@@ -535,7 +755,7 @@ static ssize_t dgram_send(struct socket *so, const void *buf, size_t n, int flag
 }
 
 static ssize_t dgram_recv(struct socket *so, void *buf, size_t n, int flags,
-                          struct sockaddr_storage *from, size_t *fromlen, int *msg_flags)
+                          struct sockaddr_storage *from, size_t *fromlen, int *msg_flags, struct fdlist **fds)
 {
     struct usock *u = so->pcb;
     uint32_t start = ticks;
@@ -561,7 +781,11 @@ static ssize_t dgram_recv(struct socket *so, void *buf, size_t n, int flags,
     memcpy(buf, m->data, n);
     memcpy(from, &m->from, m->fromlen);
     *fromlen = m->fromlen;
+    if ((flags & MSG_PEEK) && m->fds != NULL)
+        *fds = fdlist_copy(m->fds);
     if (!(flags & MSG_PEEK)) {
+        *fds = m->fds;
+        count_transit(m->fds, -1);
         u->msgs = m->next;
         if (u->msgs == NULL)
             u->msgs_tail = &u->msgs;
