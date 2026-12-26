@@ -52,6 +52,8 @@ int main(void)
     transfer(0, 20, 1000000);
     transfer(2, 0, 1000000);
     transfer(5, 10, 500000);
-    transfer(20, 0, 30000);
+    /* No more than this: the timer doubles at every loss in a row, and with 20% a transfer
+       took longer than the 30 seconds of the runner once in tens of times */
+    transfer(10, 0, 30000);
     return 0;
 }
