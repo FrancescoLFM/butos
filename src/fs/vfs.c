@@ -9,6 +9,7 @@
 #include <libs/string.h>
 #include <libs/print.h>
 #include <butos/errno.h>
+#include <butos/fcntl.h>
 #include <butos/dirent.h>
 #include <butos/mount.h>
 #include <butos/poll.h>
@@ -160,6 +161,8 @@ int vfs_getattr(struct vnode *vp, struct stat *st)
     memset(st, 0, sizeof(*st));
     st->st_ino = vp->ino;
     st->st_mode = vp->mode;
+    st->st_uid = vp->uid;
+    st->st_gid = vp->gid;
     st->st_nlink = 1;
     st->st_rdev = vp->rdev;
     st->st_blksize = 512;
@@ -178,14 +181,110 @@ static int rdonly(struct vnode *vp)
     return (vp->mnt->flags & MS_RDONLY) != 0;
 }
 
-int vfs_fsetattr(struct vnode *vp, const struct vattr *va)
+/* ---- permissions ---- */
+
+int vfs_permission(struct vnode *vp, int mask)
 {
+    const struct cred *c = &current->cred;
+    mode_t bits = vp->mode;
+
+    if (vp->ops->permission != NULL)
+        return vp->ops->permission(vp, mask);
+    /* The superuser does everything, but a program must be one for somebody */
+    if (c->euid == 0)
+        return (mask & X_OK) && !S_ISDIR(vp->mode) && !(vp->mode & 0111) ? -EACCES : 0;
+    if (c->euid == vp->uid)
+        bits >>= 6;
+    else if (in_group(vp->gid))
+        bits >>= 3;
+
+    return (bits & (mode_t) mask) == (mode_t) mask ? 0 : -EACCES;
+}
+
+static int is_owner(struct vnode *vp)
+{
+    return is_root() || current->cred.euid == vp->uid;
+}
+
+/* Whether names can be added to dir */
+static int may_add(struct vnode *dir)
+{
+    return vfs_permission(dir, W_OK | X_OK);
+}
+
+/* Whether vp, an entry of dir, can be removed. In a sticky directory only by its owner */
+static int may_remove(struct vnode *dir, struct vnode *vp)
+{
+    int err = may_add(dir);
+
+    if (!err && (dir->mode & S_ISVTX) && !is_owner(vp) && !is_owner(dir))
+        err = -EPERM;
+
+    return err;
+}
+
+void vfs_new_attr(struct vnode *dir, mode_t mode, struct vattr *va)
+{
+    memset(va, 0, sizeof(*va));
+    va->mask = VA_MODE | VA_OWNER;
+    va->mode = mode & 07777;
+    va->uid = current->cred.euid;
+    va->gid = current->cred.egid;
+    /* Everything below a set-group-ID directory belongs to its group */
+    if (dir->mode & S_ISGID) {
+        va->gid = dir->gid;
+        if (S_ISDIR(mode))
+            va->mode |= S_ISGID;
+    }
+    if (!S_ISDIR(mode) && !is_root() && !in_group(va->gid))
+        va->mode &= ~S_ISGID;
+}
+
+/* Checks a change and completes it for the filesystem */
+int vfs_fsetattr(struct vnode *vp, const struct vattr *want)
+{
+    struct vattr va = *want;
+
     if (rdonly(vp))
         return -EROFS;
+    if ((va.mask & VA_NOW) && !is_owner(vp) && !vfs_permission(vp, W_OK))
+        ;   /* touch */
+    else if (!is_owner(vp))
+        return -EPERM;
+    if (va.mask & VA_OWNER) {
+        if (va.uid == ID_NONE)
+            va.uid = vp->uid;
+        if (va.gid == ID_NONE)
+            va.gid = vp->gid;
+        /* Files can't be given away, but for one's own groups */
+        if (!is_root() && (va.uid != vp->uid || (va.gid != vp->gid && !in_group(va.gid))))
+            return -EPERM;
+        if (!(va.mask & VA_MODE)) {
+            va.mode = vp->mode & 07777;
+            if (!S_ISDIR(vp->mode))
+                va.mode &= ~((mode_t) S_ISUID | ((va.mode & S_IXGRP) ? S_ISGID : 0));
+            if (va.mode != (vp->mode & 07777))
+                va.mask |= VA_MODE;
+        }
+    } else if (va.mask & VA_MODE) {
+        if (!is_root() && !in_group(vp->gid) && !S_ISDIR(vp->mode))
+            va.mode &= ~(mode_t) S_ISGID;
+    }
     if (vp->ops->setattr == NULL)
         return -EPERM;
 
-    return vp->ops->setattr(vp, va);
+    return vp->ops->setattr(vp, &va);
+}
+
+/* A program modified by somebody without privileges doesn't keep its set-id bits */
+static void drop_setid(struct vnode *vp)
+{
+    struct vattr va = { .mask = VA_MODE };
+
+    if (!(vp->mode & (S_ISUID | S_ISGID)) || is_root() || !S_ISREG(vp->mode) || vp->ops->setattr == NULL)
+        return;
+    va.mode = vp->mode & 07777 & ~((mode_t) S_ISUID | S_ISGID);
+    vp->ops->setattr(vp, &va);
 }
 
 int vfs_vstatvfs(struct vnode *vp, struct statvfs *st)
@@ -248,6 +347,7 @@ static ssize_t vf_write(struct file *f, const void *buf, size_t n, off_t *pos)
         n = (size_t) (0x7FFFFFFF - *pos);
     if (n == 0)
         return -EFBIG;
+    drop_setid(vp);
     r = vp->ops->write(vp, f, buf, n, *pos);
     if (r > 0)
         *pos += r;
@@ -346,6 +446,7 @@ static int vf_truncate(struct file *f, off_t length)
         return -EINVAL;
     if (rdonly(vp))
         return -EROFS;
+    drop_setid(vp);
 
     return vp->ops->truncate(vp, length);
 }
@@ -441,6 +542,32 @@ static int is_dot_or_dotdot(const char *name)
     return name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
 }
 
+/* What opening with these flags needs */
+static int open_mask(int flags)
+{
+    int acc = flags & O_ACCMODE;
+
+    return (acc != O_WRONLY ? R_OK : 0) | (acc != O_RDONLY || (flags & O_TRUNC) ? W_OK : 0);
+}
+
+int vfs_open_exec(const char *path, struct file **out)
+{
+    struct nameidata nd;
+    int err = namei(path, NI_FOLLOW, &nd);
+
+    if (err)
+        return err;
+    if (nd.vp == NULL || !S_ISREG(nd.vp->mode))
+        err = -EACCES;
+    else
+        err = vfs_permission(nd.vp, X_OK);
+    if (!err)
+        err = vfs_open_vnode(nd.vp, O_RDONLY, path, out);
+    nd_release(&nd);
+
+    return err;
+}
+
 int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
 {
     struct nameidata nd;
@@ -465,6 +592,8 @@ int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
             else if (dir->unlinked)
                 err = -ENOENT;
             else
+                err = may_add(dir);
+            if (!err)
                 err = dir->ops->create(dir, nd.last, S_IFREG | (mode & 07777), &nd.vp);
             if (err) {
                 nd_release(&nd);
@@ -496,13 +625,14 @@ int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
         err = -ENOTDIR;
     else if (S_ISDIR(vp->mode) && (acc != O_RDONLY || (flags & (O_TRUNC | O_CREAT))))
         err = -EISDIR;
-    else if (!created && (acc != O_RDONLY || (flags & O_TRUNC)) && S_ISREG(vp->mode)) {
-        if (rdonly(vp))
-            err = -EROFS;
-        else if (!(vp->mode & 0222))
-            err = -EACCES;
-        else if ((flags & O_TRUNC) && vp->ops->truncate != NULL)
-            err = vp->ops->truncate(vp, 0);
+    else if (!created && (acc != O_RDONLY || (flags & O_TRUNC)) && S_ISREG(vp->mode) && rdonly(vp))
+        err = -EROFS;
+    /* A new file can be written whatever its mode is */
+    else if (!created)
+        err = vfs_permission(vp, open_mask(flags));
+    if (!err && !created && (flags & O_TRUNC) && S_ISREG(vp->mode) && vp->ops->truncate != NULL) {
+        drop_setid(vp);
+        err = vp->ops->truncate(vp, 0);
     }
     if (!err)
         err = vfs_open_vnode(vp, flags, path, out);
@@ -529,20 +659,27 @@ int vfs_stat(const char *path, struct stat *st, int follow)
 
 int vfs_access(const char *path, int mode)
 {
+    struct cred *c = &current->cred;
+    uid_t euid = c->euid;
+    gid_t egid = c->egid;
     struct nameidata nd;
-    int err = namei(path, NI_FOLLOW, &nd);
+    int err;
 
-    if (err)
-        return err;
-    if (nd.vp != NULL) {
-        if ((mode & W_OK) && S_ISREG(nd.vp->mode) && rdonly(nd.vp))
-            err = -EROFS;
-        else if ((mode & W_OK) && !(nd.vp->mode & 0222))
-            err = -EACCES;
-        else if ((mode & X_OK) && !(nd.vp->mode & 0111))
-            err = -EACCES;
+    /* Nothing here sleeps, so nobody else sees the borrowed identity */
+    c->euid = c->uid;
+    c->egid = c->gid;
+    err = namei(path, NI_FOLLOW, &nd);
+    if (!err) {
+        if (nd.vp != NULL) {
+            if ((mode & W_OK) && S_ISREG(nd.vp->mode) && rdonly(nd.vp))
+                err = -EROFS;
+            else if (mode != F_OK)
+                err = vfs_permission(nd.vp, mode);
+        }
+        nd_release(&nd);
     }
-    nd_release(&nd);
+    c->euid = euid;
+    c->egid = egid;
 
     return err;
 }
@@ -578,6 +715,8 @@ int vfs_unlink(const char *path)
     else if (nd.dir->ops->unlink == NULL)
         err = -EPERM;
     else
+        err = may_remove(nd.dir, nd.vp);
+    if (!err)
         err = nd.dir->ops->unlink(nd.dir, nd.last, nd.vp);
     nd_release(&nd);
 
@@ -600,6 +739,8 @@ int vfs_mkdir(const char *path, mode_t mode)
     else if (nd.dir->unlinked)
         err = -ENOENT;
     else
+        err = may_add(nd.dir);
+    if (!err)
         err = nd.dir->ops->mkdir(nd.dir, nd.last, mode & 07777);
     nd_release(&nd);
 
@@ -622,6 +763,8 @@ int vfs_create_socket(const char *path, mode_t mode, struct vnode **out)
     else if (nd.trailing_slash || nd.dir->unlinked)
         err = -ENOENT;
     else
+        err = may_add(nd.dir);
+    if (!err)
         err = nd.dir->ops->mksock(nd.dir, nd.last, mode & 07777, out);
     nd_release(&nd);
 
@@ -638,6 +781,8 @@ int vfs_lookup_socket(const char *path, struct vnode **out)
     if (nd.vp == NULL || !S_ISSOCK(nd.vp->mode))
         err = -ECONNREFUSED;
     else
+        err = vfs_permission(nd.vp, W_OK);
+    if (!err)
         *out = vnode_get(nd.vp);
     nd_release(&nd);
 
@@ -678,6 +823,8 @@ int vfs_rmdir(const char *path)
     else if (nd.dir->ops->rmdir == NULL)
         err = -EPERM;
     else
+        err = may_remove(nd.dir, nd.vp);
+    if (!err)
         err = nd.dir->ops->rmdir(nd.dir, nd.last, nd.vp);
     nd_release(&nd);
 
@@ -709,7 +856,7 @@ int vfs_rename(const char *from, const char *to)
 {
     struct nameidata o, n;
     struct vnode *vp, *target;
-    int err;
+    int err, same = 0;
 
     err = lookup_parent(from, &o);
     if (err)
@@ -740,16 +887,24 @@ int vfs_rename(const char *from, const char *to)
     else if (n.dir->unlinked)
         err = -ENOENT;
     else if (target == vp && o.dir != n.dir)
-        err = 0;    /* two links to the same file: nothing to do */
+        same = 1;   /* two links to the same file: nothing to do */
     else if (target == vp && !strcmp(o.last, n.last))
-        err = 0;
+        same = 1;
     else if (target != NULL && target != vp && S_ISDIR(vp->mode) && !S_ISDIR(target->mode))
         err = -ENOTDIR;
     else if (target != NULL && target != vp && !S_ISDIR(vp->mode) && S_ISDIR(target->mode))
         err = -EISDIR;
     else if (S_ISDIR(vp->mode) && o.dir != n.dir && vnode_is_ancestor(vp, n.dir))
         err = -EINVAL;
-    else
+    if (!err && !same) {
+        err = may_remove(o.dir, vp);
+        if (!err)
+            err = target != NULL ? may_remove(n.dir, target) : may_add(n.dir);
+        /* ".." of a directory that moves is a change to the directory */
+        if (!err && S_ISDIR(vp->mode) && o.dir != n.dir)
+            err = vfs_permission(vp, W_OK);
+    }
+    if (!err && !same)
         err = o.dir->ops->rename(o.dir, o.last, vp, n.dir, n.last, target);
     nd_release(&o);
     nd_release(&n);
@@ -777,10 +932,12 @@ int vfs_truncate(const char *path, off_t length)
         err = -EINVAL;
     else if (rdonly(vp))
         err = -EROFS;
-    else if (!(vp->mode & 0222))
-        err = -EACCES;
     else
+        err = vfs_permission(vp, W_OK);
+    if (!err) {
+        drop_setid(vp);
         err = vp->ops->truncate(vp, length);
+    }
     nd_release(&nd);
 
     return err;
@@ -812,7 +969,13 @@ int vfs_link(const char *from, const char *to)
         err = -EROFS;
     else if (n.dir->ops->link == NULL)
         err = -EPERM;
+    /* A link would keep alive a file, perhaps a set-id program, that its owner deletes */
+    else if (!is_owner(o.vp) && (!S_ISREG(o.vp->mode) || (o.vp->mode & (S_ISUID | S_ISGID)) ||
+                                 vfs_permission(o.vp, R_OK | W_OK)))
+        err = -EPERM;
     else
+        err = may_add(n.dir);
+    if (!err)
         err = n.dir->ops->link(n.dir, n.last, o.vp);
     nd_release(&o);
     nd_release(&n);
@@ -837,6 +1000,8 @@ int vfs_symlink(const char *target, const char *path)
     else if (nd.dir->ops->symlink == NULL)
         err = -EPERM;
     else
+        err = may_add(nd.dir);
+    if (!err)
         err = nd.dir->ops->symlink(nd.dir, nd.last, target);
     nd_release(&nd);
 
@@ -859,10 +1024,10 @@ int vfs_readlink(const char *path, char *buf, size_t size)
     return err;
 }
 
-int vfs_setattr(const char *path, const struct vattr *va)
+int vfs_setattr(const char *path, const struct vattr *va, int follow)
 {
     struct nameidata nd;
-    int err = namei(path, NI_FOLLOW, &nd);
+    int err = namei(path, follow ? NI_FOLLOW : 0, &nd);
 
     if (err)
         return err;
@@ -877,8 +1042,10 @@ int vfs_setattr(const char *path, const struct vattr *va)
 
 static int set_cwd(struct vnode *vp)
 {
-    if (!S_ISDIR(vp->mode))
-        return -ENOTDIR;
+    int err = S_ISDIR(vp->mode) ? vfs_permission(vp, X_OK) : -ENOTDIR;
+
+    if (err)
+        return err;
     if (current->cwd != NULL)
         vnode_put(current->cwd);
     current->cwd = vnode_get(vp);
@@ -1045,7 +1212,7 @@ static int do_mount(const struct fs_type *type, const char *source, struct vnode
     if (m == NULL)
         return -ENOMEM;
     m->type = type;
-    m->flags = flags & MS_RDONLY;
+    m->flags = flags & (MS_RDONLY | MS_NOSUID);
     m->dev = next_anon_dev++;
     strncpy(m->source, source != NULL ? source : "none", sizeof(m->source) - 1);
     err = type->mount(m, m->source, data);
@@ -1138,7 +1305,7 @@ void vfs_sync(void)
 }
 
 /* Mounts type on the root directory name, creating it if needed */
-static void mount_boot(const char *path, const struct fs_type *type)
+static void mount_boot(const char *path, const struct fs_type *type, int flags)
 {
     struct nameidata nd;
     int err = namei(path, NI_FOLLOW, &nd);
@@ -1149,7 +1316,7 @@ static void mount_boot(const char *path, const struct fs_type *type)
             err = namei(path, NI_FOLLOW, &nd);
     }
     if (!err) {
-        err = nd.vp != NULL ? do_mount(type, "none", nd.vp, 0, NULL) : -ENOTDIR;
+        err = nd.vp != NULL ? do_mount(type, "none", nd.vp, flags, NULL) : -ENOTDIR;
         nd_release(&nd);
     }
     if (err)
@@ -1158,6 +1325,7 @@ static void mount_boot(const char *path, const struct fs_type *type)
 
 int vfs_init(void)
 {
+    static const struct vattr run_attr = { .mask = VA_MODE, .mode = 0755 };
     struct blk_device *root;
     char source[32];
     int err;
@@ -1170,9 +1338,12 @@ int vfs_init(void)
     err = do_mount(&fat32_fs_type, source, NULL, 0, NULL);
     if (err)
         return err;
-    mount_boot("/dev", &devfs_fs_type);
-    mount_boot("/proc", &procfs_fs_type);
-    mount_boot("/tmp", &tmpfs_fs_type);
+    mount_boot("/dev", &devfs_fs_type, 0);
+    mount_boot("/proc", &procfs_fs_type, 0);
+    mount_boot("/tmp", &tmpfs_fs_type, MS_NOSUID);
+    /* State of running programs, which only root makes */
+    mount_boot("/run", &tmpfs_fs_type, MS_NOSUID);
+    vfs_setattr("/run", &run_attr, 1);
 
     return 0;
 }

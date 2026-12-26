@@ -9,6 +9,17 @@
  *          alias generation, adding/removing entries
  * fat32.c  mount, vnode ops
  *
+ * FAT has no owners nor permission bits. Entries written here have them in
+ * the place of the creation time, which POSIX doesn't have: ctime_tenth, 0 to
+ * 199 in a real one, is FAT_META with the high bits, ctime and cdate are the
+ * rest of
+ *     mode (12 bits) | uid (12 bits) << 12 | gid (12 bits) << 24
+ * so they follow the file when it's renamed, and other systems just see an odd
+ * creation date. Ids go up to 4094, 4095 stands for 65534 (nobody). Entries
+ * without the mark belong to root: 0755, or 0555 if read-only. The root
+ * directory has no entry and is always 0755. scripts/fat_perms.py writes the
+ * same format into the image.
+ *
  * Every sector goes through the mount's buffer cache (fs/bcache.c).
  * Inode numbers: a directory is its first cluster, a file is
  * FAT_FILE_INO | the position of its short entry on the disk (sector * 16 +
@@ -29,6 +40,12 @@
 /* ntres: lower case base name / extension of a short-only entry (NT, Linux) */
 #define FAT_NT_LOWER_BASE   0x08
 #define FAT_NT_LOWER_EXT    0x10
+
+#define FAT_META            0xE0
+#define FAT_META_MASK       0xF0
+#define FAT_ID_MAX          4094
+#define FAT_ID_NOBODY       4095
+#define ID_NOBODY           65534
 
 #define FAT_DELETED         0xE5
 #define FAT_LFN_LAST        0x40
@@ -81,7 +98,7 @@ struct fat_node {
     uint32_t size;
     uint8_t attr;
     uint8_t ntres;
-    uint8_t ctime_tenth;
+    uint8_t ctime_tenth;        /* the creation time or, with the mark, mode and owner */
     uint16_t ctime, cdate, adate, mtime, mdate;
     /* Where the short entry is (not for the root, nor after unlink) */
     int has_loc;

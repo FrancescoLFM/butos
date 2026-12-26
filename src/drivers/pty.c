@@ -12,6 +12,9 @@
 #include <butos/ioctl.h>
 #include <butos/poll.h>
 
+/* Group of the terminals (tty in /etc/group) */
+#define TTY_GID     5
+
 struct pty {
     struct tty tty;             /* the slave */
     char name[8];
@@ -21,6 +24,7 @@ struct pty {
     int used;                   /* the slave has been opened */
     struct ring out;            /* written by the slave, not read by the master yet */
     struct wait_queue wait;     /* readers of the master */
+    struct vattr attr;          /* of /dev/pts/<n> */
 };
 
 static struct pty *ptys[PTY_MAX];
@@ -72,6 +76,11 @@ static void slave_closed(struct tty *t)
 int pty_exists(int n)
 {
     return n >= 0 && n < PTY_MAX && ptys[n] != NULL && ptys[n]->master;
+}
+
+struct vattr *pty_attr(int n)
+{
+    return &ptys[n]->attr;
 }
 
 int pty_open_slave(int n, struct file *f)
@@ -238,6 +247,9 @@ int pty_open_master(struct file *f)
     p->n = n;
     p->master = 1;
     p->locked = 1;
+    p->attr.mode = 0620;
+    p->attr.uid = current->cred.euid;
+    p->attr.gid = TTY_GID;
     ptys[n] = p;
     f->ops = &master_ops;
     f->priv = p;

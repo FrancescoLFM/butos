@@ -1,0 +1,3 @@
+# Terminals where root, and accounts without a password, may log in
+console
+ttyS0

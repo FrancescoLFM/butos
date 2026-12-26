@@ -35,6 +35,7 @@ install: all
 	rm -rf $(DEST)
 	mkdir -p $(DEST)/bin $(DEST)/data
 	cp $(TESTS) $(DEST)/
+	$(STRIP) --strip-debug $(addprefix $(DEST)/,$(TESTS))
 	cp $(HELPERS) $(DEST)/bin/
 	cp data/* $(DEST)/data/
 

@@ -4,13 +4,14 @@
 - libc propria (C99 + POSIX), shell POSIX, coreutils, strumenti di testo e di sistema, make, editor
 - compilatore C nativo (TinyCC) che compila anche se stesso
 - rete: socket `AF_UNIX` e `AF_INET`, driver e1000, ARP, IPv4, ICMP, UDP, TCP, client DHCP, resolver DNS, `ifconfig`, `route`, `ping`, `host`, `nc`, `wget` (anche HTTPS, con Mbed TLS), `httpd`
+- utenti e gruppi: permessi su tutti i filesystem (anche FAT32), setuid, `login`, `su`, `sudo`, `passwd`, `adduser`...
 - test automatici headless (`make test`)
 
 # Prossimi passi
 ## Kernel
 - fork copy-on-write, `mmap` condiviso di file
 - priorità nello scheduler (`nice`), `setitimer` con risoluzione sotto il secondo
-- permessi reali: utenti e gruppi, bit di esecuzione su FAT32 (oggi tutti i file risultano eseguibili)
+- capability, limiti di risorse (`setrlimit`), quote
 - swapping
 - più di un core: SMP, multithreading (pthread nella libc)
 - rete: window scaling e SACK, IPv6, altri driver (virtio-net, rtl8139)
@@ -18,7 +19,7 @@
 
 ## Userland
 - `awk` completo (se non presente), `vi`, `less`, `tar`, `gzip`, `patch`
-- password e `login` (oggi `telnetd` apre una shell di root a chiunque), un server SSH, TLS in `httpd`, controllo delle revoche in `wget`, CGI in `httpd`
+- un server SSH (`telnetd` trasmette le password in chiaro), `who`/`last`, scadenza delle password, TLS in `httpd`, controllo delle revoche in `wget`, CGI in `httpd`
 - fusi orari e locale nella libc, `SA_SIGINFO`, `sigaltstack`
 - shell: espansione della history (`!!`, `fc`), array
 

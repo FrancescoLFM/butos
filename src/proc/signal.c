@@ -118,6 +118,15 @@ static int init_protected(struct process *p, int sig)
             p->sigactions[sig].sa_handler == BUTOS_SIG_DFL);
 }
 
+/* Whether the running process may signal p */
+static int may_signal(const struct process *p, int sig)
+{
+    const struct cred *c = &current->cred, *t = &p->cred;
+
+    return is_root() || c->euid == t->uid || c->euid == t->suid || c->uid == t->uid || c->uid == t->suid ||
+           (sig == SIGCONT && p->sid == current->sid);
+}
+
 int signal_pgrp(pid_t pgid, int sig)
 {
     int found = 0;
@@ -133,10 +142,12 @@ int signal_pgrp(pid_t pgid, int sig)
     return found ? 0 : -ESRCH;
 }
 
+/* kill: many processes are an error only if none of them could be signaled */
 int signal_kill(pid_t pid, int sig)
 {
     struct process *p;
-    int found = 0;
+    pid_t pgid = pid == 0 ? current->pgid : -pid;
+    int found = 0, denied = 0;
 
     if (sig < 0 || sig >= BUTOS_NSIG)
         return -EINVAL;
@@ -144,24 +155,28 @@ int signal_kill(pid_t pid, int sig)
         p = proc_find(pid);
         if (p == NULL)
             return -ESRCH;
+        if (!may_signal(p, sig))
+            return -EPERM;
         if (sig && !init_protected(p, sig))
             signal_send(p, sig);
         return 0;
     }
-    if (pid == 0)
-        return signal_pgrp(current->pgid, sig);
-    if (pid < -1)
-        return signal_pgrp(-pid, sig);
 
     for (p = proc_list; p != NULL; p = p->next_all) {
-        if (p->pid == INIT_PID || p == current || p->state == PROC_ZOMBIE)
+        if (p->state == PROC_ZOMBIE)
             continue;
+        if (pid == -1 ? p->pid == INIT_PID || p == current : p->pgid != pgid)
+            continue;
+        if (!may_signal(p, sig)) {
+            denied = 1;
+            continue;
+        }
         found = 1;
-        if (sig)
+        if (sig && !init_protected(p, sig))
             signal_send(p, sig);
     }
 
-    return found ? 0 : -ESRCH;
+    return found ? 0 : denied ? -EPERM : -ESRCH;
 }
 
 void signal_exec_reset(struct process *p)

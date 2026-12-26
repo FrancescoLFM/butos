@@ -29,6 +29,7 @@ install: all
 	rm -rf $(DEST)
 	mkdir -p $(DEST)
 	cp $(TESTS) $(DEST)/
+	$(STRIP) --strip-debug $(addprefix $(DEST)/,$(TESTS))
 	if [ -d data ]; then cp -R data $(DEST)/data; fi
 
 .PHONY: clean

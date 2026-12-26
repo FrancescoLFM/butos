@@ -236,19 +236,7 @@ int fchmod(int fd, mode_t mode)
 
 int fchown(int fd, uid_t uid, gid_t gid)
 {
-    struct stat st;
-
-    if (fstat(fd, &st) < 0)
-        return -1;
-    if (uid != (uid_t) -1 && uid != st.st_uid) {
-        errno = EPERM;
-        return -1;
-    }
-    if (gid != (gid_t) -1 && gid != st.st_gid) {
-        errno = EPERM;
-        return -1;
-    }
-    return 0;
+    return __sc3(SYS_fchown, fd, uid, gid);
 }
 
 int fchdir(int fd)

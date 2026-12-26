@@ -1078,6 +1078,8 @@ static int tcp_bind(struct socket *so, const struct sockaddr *addr, size_t len)
 
     if (err)
         return err;
+    if (!inet_may_bind(port))
+        return -EACCES;
     flags = net_lock();
     if (tp->lport != 0 || tp->state != T_CLOSED) {
         err = -EINVAL;

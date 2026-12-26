@@ -82,6 +82,8 @@ long sys_clock_settime(int clock, const void *uts)
 
     if (clock != CLOCK_REALTIME)
         return -EINVAL;
+    if (!is_root())
+        return -EPERM;
     if (copy_from_user(&ts, uts, sizeof(ts)))
         return -EFAULT;
     if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)

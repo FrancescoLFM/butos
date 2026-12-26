@@ -37,13 +37,19 @@ typedef int (*filldir_t)(void *ctx, const char *name, uint32_t ino, unsigned cha
 #define VA_MODE     1
 #define VA_ATIME    2
 #define VA_MTIME    4
+#define VA_OWNER    8
+#define VA_NOW      16      /* the times are the current one: writing permission is enough */
 
 struct vattr {
     int mask;
     mode_t mode;            /* permission bits only */
     uint32_t atime, mtime;
+    uid_t uid;              /* ID_NONE: unchanged (only as an argument of vfs_*setattr) */
+    gid_t gid;
 };
 
+/* The ops trust their caller about permissions: vfs.c and namei.c check them. New files
+   get the owner and mode that vfs_new_attr says */
 struct vnode_ops {
     /* dir: find name (never "." or "..", except ".." on a non-root directory),
        *out gets a new reference */
@@ -75,7 +81,10 @@ struct vnode_ops {
     int (*readdir)(struct vnode *dir, off_t *pos, filldir_t fill, void *ctx);
     /* Fills everything but st_dev */
     int (*getattr)(struct vnode *vp, struct stat *st);
+    /* The mode and the owner given are final, both ids valid */
     int (*setattr)(struct vnode *vp, const struct vattr *va);
+    /* Replaces the check of vfs_permission */
+    int (*permission)(struct vnode *vp, int mask);
     /* A new open file description: devices replace f->ops/f->priv here */
     int (*open)(struct vnode *vp, struct file *f);
     /* Last reference to an open file description of vp dropped */
@@ -91,6 +100,8 @@ struct vnode {
     struct mount *mnt;
     uint32_t ino;
     mode_t mode;                /* type and permission bits, kept current by the fs */
+    uid_t uid;                  /* owner, likewise */
+    gid_t gid;
     uint32_t rdev;              /* devices: major << 8 | minor */
     int unlinked;               /* no name left: not in the hash table anymore */
     const struct vnode_ops *ops;
@@ -120,7 +131,7 @@ struct mount {
     const struct fs_ops *ops;
     struct vnode *root;         /* referenced */
     struct vnode *covered;      /* referenced, NULL for "/" */
-    int flags;                  /* MS_RDONLY */
+    int flags;                  /* MS_RDONLY, MS_NOSUID */
     uint32_t dev;               /* st_dev of its files */
     char source[32];
     void *priv;
@@ -146,7 +157,7 @@ void vnode_rehash(struct vnode *vp, uint32_t ino);
 /* The file lost its last name: it lives until the last reference goes */
 void vnode_unhash(struct vnode *vp);
 
-/* Mounts root, /dev, /proc, /tmp (creating missing mount points) */
+/* Mounts root, /dev, /proc, /tmp, /run (creating missing mount points) */
 int vfs_init(void);
 
 /*
@@ -154,9 +165,12 @@ int vfs_init(void);
  * relative to its working directory.
  */
 int vfs_open(const char *path, int flags, mode_t mode, struct file **out);
+/* Opens a program: it must be executable, not readable */
+int vfs_open_exec(const char *path, struct file **out);
 /* Opens a vnode as a new open file description (takes no reference of vp) */
 int vfs_open_vnode(struct vnode *vp, int flags, const char *path, struct file **out);
 int vfs_stat(const char *path, struct stat *st, int follow);
+/* access(2): with the real ids instead of the effective ones */
 int vfs_access(const char *path, int mode);
 int vfs_unlink(const char *path);
 int vfs_mkdir(const char *path, mode_t mode);
@@ -166,7 +180,7 @@ int vfs_truncate(const char *path, off_t length);
 int vfs_link(const char *from, const char *to);
 int vfs_symlink(const char *target, const char *path);
 int vfs_readlink(const char *path, char *buf, size_t size);
-int vfs_setattr(const char *path, const struct vattr *va);
+int vfs_setattr(const char *path, const struct vattr *va, int follow);
 int vfs_chdir(const char *path);
 /* AF_UNIX names: creates a socket file (-EEXIST if the path exists), finds an existing one
    (-ECONNREFUSED if it isn't a socket); *out gets a new reference */
@@ -185,6 +199,11 @@ void vfs_sync(void);
    in their open hook and can reuse vnode_file_stat */
 extern const struct file_ops vnode_file_ops;
 int vnode_file_stat(struct file *f, struct stat *st);
+
+/* Permissions of the running process on vp, mask of R_OK, W_OK, X_OK: 0 or -EACCES */
+int vfs_permission(struct vnode *vp, int mask);
+/* Owner and permission bits of something new in dir with the bits asked for in mode */
+void vfs_new_attr(struct vnode *dir, mode_t mode, struct vattr *va);
 
 /* Vnode helpers */
 int vfs_getattr(struct vnode *vp, struct stat *st);

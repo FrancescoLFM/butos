@@ -116,7 +116,7 @@ char *tmpnam(char *buf)
 
 char *tempnam(const char *dir, const char *pfx)
 {
-    const char *d = getenv("TMPDIR");
+    const char *d = secure_getenv("TMPDIR");
     char *s;
     size_t n;
 

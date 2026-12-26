@@ -218,6 +218,8 @@ static int in_bind(struct socket *so, const struct sockaddr *addr, size_t len)
         return err;
     if (pcb->lport != 0 || (is_raw(pcb) && pcb->laddr != 0))
         return -EINVAL;
+    if (!is_raw(pcb) && !inet_may_bind(sin->sin_port))
+        return -EACCES;
     if (laddr != 0 && laddr != htonl(INADDR_BROADCAST) && netif_by_addr(laddr) == NULL)
         return -EADDRNOTAVAIL;
     flags = net_lock();

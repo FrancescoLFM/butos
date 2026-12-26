@@ -342,3 +342,7 @@ int host_regmatch(const char *re, int ext, const char *s, long *so, long *eo)
     *eo = (long) m[0].rm_eo;
     return 1;
 }
+
+/* start/libc_start.c isn't linked here */
+extern int b___libc_secure;
+int b___libc_secure;

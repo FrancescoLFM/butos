@@ -33,7 +33,6 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(sc0(getgid), 0);
     CHECK_EQ(sc0(getegid), 0);
     CHECK_EQ(sc1(setuid, 0), 0);
-    CHECK_EQ(sc1(setuid, 5), -EPERM);
     CHECK_EQ(wait_for(spawn(new_session, NULL)), 0);
     /* init (pid 1) can't be killed or stopped from user space */
     CHECK_EQ(sc2(kill, 1, SIGKILL), 0);

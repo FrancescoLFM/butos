@@ -39,7 +39,7 @@ TESTDIR = tests
 
 # Staging tree copied as-is on the FAT32 partition (every component installs here)
 SYSROOT = build/sysroot
-SYSDIRS = bin sbin usr/bin usr/include usr/lib usr/share etc tmp dev proc root home
+SYSDIRS = bin sbin usr/bin usr/include usr/lib usr/share usr/sbin etc tmp dev proc run root home var/log
 
 .PHONY: all
 all:
@@ -74,6 +74,8 @@ fat:
 	if [ -d rootfs ]; then cp -R rootfs/. $(SYSROOT)/; fi
 	$(call color_text,91,"[MAKE] Copia del sysroot nella partizione")
 	mcopy -s -o -i $(PART) $(SYSROOT)/* ::/
+	$(call color_text,91,"[MAKE] Proprietari e permessi dei file")
+	python3 scripts/fat_perms.py $(PART) $(SYSROOT) scripts/perms.table
 	dd if=$(PART) of=$(IMG) bs=512 seek=$(FAT_LBA) conv=notrunc
 
 $(TARGET): $(BINFILE)

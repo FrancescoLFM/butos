@@ -87,6 +87,9 @@ int main(int argc, char **argv)
         usage();
     set_in((struct sockaddr *) &to, resolve(argv[optind], 2));
     fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    /* That was all root was needed for (the program is set-user-ID) */
+    if (setuid(getuid()) < 0)
+        err(1, "setuid");
     if (fd < 0)
         err(2, "socket");
     if (ttl && setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) < 0)

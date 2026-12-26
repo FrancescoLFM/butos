@@ -36,6 +36,7 @@ install: all
 	rm -rf $(DEST)
 	mkdir -p $(DEST)
 	cp $(TESTS) $(DEST)/
+	$(STRIP) --strip-debug $(addprefix $(DEST)/,$(TESTS))
 
 .PHONY: clean
 clean:

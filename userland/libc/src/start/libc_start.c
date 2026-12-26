@@ -1,5 +1,7 @@
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "../internal/libc.h"
 
 char **environ;
@@ -7,6 +9,7 @@ char *__progname = "";
 char *program_invocation_name = "";
 char *program_invocation_short_name = "";
 size_t __libc_pagesize = 4096;
+int __libc_secure;
 
 typedef void (*__fn_t)(void);
 
@@ -22,6 +25,7 @@ extern void _fini(void) __attribute__((weak));
 
 #define AT_NULL     0
 #define AT_PAGESZ   6
+#define AT_SECURE   23
 
 void __libc_fini(void);
 void __libc_start(int (*main)(int, char **, char **), long *sp);
@@ -35,6 +39,19 @@ void __libc_fini(void)
             (*--f)();
     if (_fini)
         _fini();
+}
+
+/* A set-id program started with its standard descriptors closed would write
+   its messages into the first files it opens */
+static void open_std(void)
+{
+    int fd;
+
+    do
+        fd = open("/dev/null", O_RDWR);
+    while (fd >= 0 && fd < 2);
+    if (fd > 2)
+        close(fd);
 }
 
 void __libc_start(int (*main)(int, char **, char **), long *sp)
@@ -52,6 +69,10 @@ void __libc_start(int (*main)(int, char **, char **), long *sp)
     for (aux = (unsigned long *) (p + 1); aux[0] != AT_NULL; aux += 2)
         if (aux[0] == AT_PAGESZ && aux[1])
             __libc_pagesize = aux[1];
+        else if (aux[0] == AT_SECURE)
+            __libc_secure = (int) aux[1];
+    if (__libc_secure)
+        open_std();
 
     if (argc > 0 && argv[0]) {
         char *slash = strrchr(argv[0], '/');

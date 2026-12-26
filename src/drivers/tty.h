@@ -42,6 +42,7 @@ struct tty {
     void (*closed)(struct tty *t);
     uint32_t rdev;              /* device number */
     int hung;                   /* hung up for good: EOF for readers, -EIO for the rest */
+    off_t generation;           /* files opened before the last TIOCVHANGUP are hung up too */
     struct termios tios;
     struct winsize ws;
     pid_t pgrp;                 /* foreground process group, 0 if none */

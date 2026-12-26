@@ -26,6 +26,8 @@ struct dev_node {
     char name[8];
     enum dev_kind kind;
     mode_t mode;
+    uid_t uid;
+    gid_t gid;
     uint32_t rdev;
     const char *link;
     struct blk_device *blk;
@@ -62,13 +64,13 @@ static void build_nodes(void)
     add_node("urandom", DEV_RANDOM, S_IFCHR | 0666, (1 << 8) | 9, NULL, NULL);
     add_node("tty", DEV_TTY, S_IFCHR | 0666, (5 << 8) | 0, NULL, NULL);
     add_node("console", DEV_CONSOLE, S_IFCHR | 0600, (5 << 8) | 1, NULL, NULL);
-    add_node("ttyS0", DEV_TTYS0, S_IFCHR | 0660, (4 << 8) | 64, NULL, NULL);
+    add_node("ttyS0", DEV_TTYS0, S_IFCHR | 0600, (4 << 8) | 64, NULL, NULL);
     add_node("ptmx", DEV_PTMX, S_IFCHR | 0666, (5 << 8) | 2, NULL, NULL);
     add_node("pts", DEV_PTS, S_IFDIR | 0755, 0, NULL, NULL);
     for (int i = 0; i < blk_count(); i++) {
         struct blk_device *b = blk_at(i);
 
-        add_node(b->name, DEV_BLOCK, S_IFBLK | 0660, b->rdev, NULL, b);
+        add_node(b->name, DEV_BLOCK, S_IFBLK | 0600, b->rdev, NULL, b);
     }
     add_node("fd", DEV_LINK, S_IFLNK | 0777, 0, "/proc/self/fd", NULL);
     add_node("stdin", DEV_LINK, S_IFLNK | 0777, 0, "/proc/self/fd/0", NULL);
@@ -215,6 +217,8 @@ static int node_vnode(struct mount *m, size_t idx, struct vnode **out)
         if (vp == NULL)
             return -ENOMEM;
         vp->rdev = nodes[idx].rdev;
+        vp->uid = nodes[idx].uid;
+        vp->gid = nodes[idx].gid;
     }
     *out = vp;
 
@@ -245,9 +249,13 @@ static int pts_lookup(struct vnode *dir, const char *name, struct vnode **out)
         return -ENOENT;
     vp = vnode_find(dir->mnt, PTS_INO + (uint32_t) n);
     if (vp == NULL) {
-        vp = vnode_new(dir->mnt, PTS_INO + (uint32_t) n, S_IFCHR | 0620, &devfs_vnode_ops, NULL);
+        const struct vattr *va = pty_attr(n);
+
+        vp = vnode_new(dir->mnt, PTS_INO + (uint32_t) n, S_IFCHR | va->mode, &devfs_vnode_ops, NULL);
         if (vp == NULL)
             return -ENOMEM;
+        vp->uid = va->uid;
+        vp->gid = va->gid;
         vp->rdev = (PTY_MAJOR << 8) | (uint32_t) n;
     }
     *out = vp;
@@ -317,7 +325,27 @@ static int devfs_getattr(struct vnode *vp, struct stat *st)
 
 static int devfs_setattr(struct vnode *vp, const struct vattr *va)
 {
-    (void) vp; (void) va;
+    struct dev_node *n = vp->priv;
+
+    if (va->mask & VA_MODE)
+        vp->mode = (vp->mode & S_IFMT) | va->mode;
+    if (va->mask & VA_OWNER) {
+        vp->uid = va->uid;
+        vp->gid = va->gid;
+    }
+    /* The vnode won't last */
+    if (n != NULL) {
+        n->mode = vp->mode;
+        n->uid = vp->uid;
+        n->gid = vp->gid;
+    } else if (vp->ino >= PTS_INO && pty_exists((int) (vp->ino - PTS_INO))) {
+        struct vattr *pa = pty_attr((int) (vp->ino - PTS_INO));
+
+        pa->mode = vp->mode & 07777;
+        pa->uid = vp->uid;
+        pa->gid = vp->gid;
+    }
+
     return 0;
 }
 

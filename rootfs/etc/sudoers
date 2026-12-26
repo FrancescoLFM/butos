@@ -1,0 +1,12 @@
+# Who may run what as whom with sudo. Edit it with visudo, which checks it.
+#
+#   WHO  HOST = (AS WHOM) [NOPASSWD:] COMMAND[, COMMAND...]
+#
+# WHO is a user, a %group or ALL; a command is an absolute path, with its
+# arguments if only those are allowed, or ALL. The last rule that matches wins.
+
+# Minutes before the password is asked again
+Defaults timestamp_timeout=15
+
+root    ALL = (ALL) ALL
+%wheel  ALL = (ALL) ALL

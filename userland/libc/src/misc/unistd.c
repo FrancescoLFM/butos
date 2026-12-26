@@ -174,22 +174,28 @@ int getdtablesize(void)
     return OPEN_MAX;
 }
 
+/* LOGNAME is believed as far as it names whoever runs the process */
 char *getlogin(void)
 {
     static char name[LOGIN_NAME_MAX];
     const char *s = getenv("LOGNAME");
+    struct passwd *pw = s && *s ? getpwnam(s) : NULL;
 
-    if (!s || !*s) {
-        struct passwd *pw = getpwuid(geteuid());
-        s = pw ? pw->pw_name : "root";
+    if (!pw || pw->pw_uid != getuid())
+        pw = getpwuid(getuid());
+    if (!pw) {
+        errno = ENOENT;
+        return NULL;
     }
-    snprintf(name, sizeof name, "%s", s);
+    snprintf(name, sizeof name, "%s", pw->pw_name);
     return name;
 }
 
 int getlogin_r(char *buf, size_t size)
 {
     char *s = getlogin();
+    if (!s)
+        return errno;
     if (strlen(s) >= size)
         return ERANGE;
     strcpy(buf, s);
@@ -223,14 +229,6 @@ char *getpass(const char *prompt)
     }
     if (fd > 0)
         close(fd);
-    return buf;
-}
-
-/* No password hashing: returns the key unchanged (prefixed by the salt) */
-char *crypt(const char *key, const char *salt)
-{
-    static char buf[256];
-    snprintf(buf, sizeof buf, "%.2s%s", salt ? salt : "", key);
     return buf;
 }
 

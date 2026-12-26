@@ -2,6 +2,7 @@
 #include <net/net.h>
 #include <net/fdlist.h>
 #include <net/inet.h>
+#include <proc/cred.h>
 #include <proc/signal.h>
 #include <arch/cpu.h>
 #include <arch/pit.h>
@@ -59,6 +60,8 @@ int sock_create(int domain, int type, int protocol, struct socket **out)
             return -EPROTONOSUPPORT;
         if (protocol == 0 && protocols[i].any)
             return -EPROTONOSUPPORT;    /* there is no default to fall back on */
+        if (type == SOCK_RAW && !is_root())
+            return -EPERM;
         so = sock_alloc(domain, type, protocol, protocols[i].ops);
         if (so == NULL)
             return -ENOMEM;

@@ -13,12 +13,14 @@ static void ids(void)
     OUT("0\n", 0, NULL, B("id"), "-G");
     OUT("root\n", 0, NULL, B("id"), "-Gn");
     OUT("uid=0(root) gid=0(root) groups=0(root)\n", 0, NULL, B("id"));
-    OUT("uid=0(root) gid=0(root) groups=0(root)\n", 0, NULL, B("id"), "root");
+    OUT("uid=0(root) gid=0(root) groups=0(root),10(wheel)\n", 0, NULL, B("id"), "root");
+    OUT("nobody\n", 0, NULL, B("id"), "-un", "nobody");
     ERR("no such user", 1, NULL, B("id"), "nosuchuser");
     ERR("usage", 1, NULL, B("id"), "-u", "-g");
     ERR("usage", 1, NULL, B("id"), "-n");
     OUT("root\n", 0, NULL, B("whoami"));
-    OUT("bob\n", 0, NULL, B("env"), "LOGNAME=bob", B("logname"));
+    /* LOGNAME is only believed if it is true */
+    OUT("root\n", 0, NULL, B("env"), "LOGNAME=nobody", B("logname"));
     OUT("not a tty\n", 1, NULL, B("tty"));
     OUT("", 1, NULL, B("tty"), "-s");
     ERR("usage", 2, NULL, B("tty"), "-x");

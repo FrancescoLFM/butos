@@ -23,5 +23,7 @@ int pty_open_master(struct file *f);
 int pty_open_slave(int n, struct file *f);
 /* Whether /dev/pts/<n> exists */
 int pty_exists(int n);
+/* Owner and permission bits of /dev/pts/<n>, which exists */
+struct vattr *pty_attr(int n);
 
 #endif

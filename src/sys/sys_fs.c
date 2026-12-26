@@ -362,7 +362,7 @@ long sys_fcntl(int fd, int cmd, unsigned long arg)
     case F_GETLK:
     case F_SETLK:
     case F_SETLKW:
-        /* Single user, no advisory locking: every lock is granted */
+        /* No advisory locking: every lock is granted */
         return 0;
     default:
         return -EINVAL;
@@ -680,13 +680,13 @@ long sys_umask(mode_t mask)
 
 long sys_chmod(const char *upath, mode_t mode)
 {
-    struct vattr va = { VA_MODE, mode & 07777, 0, 0 };
+    struct vattr va = { .mask = VA_MODE, .mode = mode & 07777 };
     char *path;
     int err = user_path(upath, &path);
 
     if (err)
         return err;
-    err = vfs_setattr(path, &va);
+    err = vfs_setattr(path, &va, 1);
     kfree(path);
 
     return err;
@@ -694,7 +694,7 @@ long sys_chmod(const char *upath, mode_t mode)
 
 long sys_fchmod(int fd, mode_t mode)
 {
-    struct vattr va = { VA_MODE, mode & 07777, 0, 0 };
+    struct vattr va = { .mask = VA_MODE, .mode = mode & 07777 };
     struct file *f = fd_get(fd);
 
     if (f == NULL)
@@ -707,7 +707,7 @@ long sys_fchmod(int fd, mode_t mode)
 
 long sys_utime(const char *upath, const void *utimes)
 {
-    struct vattr va = { VA_ATIME | VA_MTIME, 0, 0, 0 };
+    struct vattr va = { .mask = VA_ATIME | VA_MTIME };
     struct utimbuf times;
     char *path;
     int err;
@@ -718,32 +718,53 @@ long sys_utime(const char *upath, const void *utimes)
         va.atime = (uint32_t) times.actime;
         va.mtime = (uint32_t) times.modtime;
     } else {
+        va.mask |= VA_NOW;
         va.atime = va.mtime = time_now();
     }
     err = user_path(upath, &path);
     if (err)
         return err;
-    err = vfs_setattr(path, &va);
+    err = vfs_setattr(path, &va, 1);
     kfree(path);
 
     return err;
 }
 
-/* Everybody is root and files belong to root: only uid/gid 0 (or -1) are accepted */
-long sys_chown(const char *upath, unsigned int uid, unsigned int gid)
+static long do_chown(const char *upath, uid_t uid, gid_t gid, int follow)
 {
-    struct stat st;
+    struct vattr va = { .mask = VA_OWNER, .uid = uid, .gid = gid };
     char *path;
     int err = user_path(upath, &path);
 
     if (err)
         return err;
-    err = vfs_stat(path, &st, 1);
+    err = vfs_setattr(path, &va, follow);
     kfree(path);
-    if (err)
-        return err;
 
-    return (uid == 0 || uid == (unsigned int) -1) && (gid == 0 || gid == (unsigned int) -1) ? 0 : -EPERM;
+    return err;
+}
+
+long sys_chown(const char *upath, uid_t uid, gid_t gid)
+{
+    return do_chown(upath, uid, gid, 1);
+}
+
+long sys_lchown(const char *upath, uid_t uid, gid_t gid)
+{
+    return do_chown(upath, uid, gid, 0);
+}
+
+long sys_fchown(int fd, uid_t uid, gid_t gid)
+{
+    struct vattr va = { .mask = VA_OWNER, .uid = uid, .gid = gid };
+    struct file *f = fd_get(fd);
+
+    if (f == NULL)
+        return -EBADF;
+    if (f->vnode == NULL)
+        return -EINVAL;
+
+    return vfs_fsetattr(f->vnode, &va);
 }
 
 long sys_readlink(const char *upath, char *ubuf, size_t size)
@@ -811,6 +832,8 @@ long sys_mount(const char *usource, const char *utarget, const char *ufstype, un
     int err;
 
     (void) data;
+    if (!is_root())
+        return -EPERM;
     len = strncpy_from_user(fstype, ufstype, sizeof(fstype));
     if (len < 0)
         return len == -ENAMETOOLONG ? -ENODEV : len;
@@ -821,7 +844,7 @@ long sys_mount(const char *usource, const char *utarget, const char *ufstype, un
     }
     err = user_path(utarget, &target);
     if (!err)
-        err = vfs_mount(source != NULL ? source : "none", target, fstype, (int) (flags & MS_RDONLY), NULL);
+        err = vfs_mount(source != NULL ? source : "none", target, fstype, (int) (flags & (MS_RDONLY | MS_NOSUID)), NULL);
     kfree(source);
     kfree(target);
 
@@ -830,5 +853,5 @@ long sys_mount(const char *usource, const char *utarget, const char *ufstype, un
 
 long sys_umount(const char *utarget)
 {
-    return with_path(utarget, vfs_umount);
+    return is_root() ? with_path(utarget, vfs_umount) : -EPERM;
 }

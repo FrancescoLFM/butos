@@ -4,10 +4,10 @@
  *  - opens /dev/console as fd 0, 1, 2 and sets the host name from /etc/hostname;
  *  - runs "/bin/sh /etc/rc" and waits for it (on a test image without
  *    /etc/rc, runs /test/run instead);
- *  - then keeps a login session on the console: a new session with the
- *    console as controlling terminal running "/bin/sh -l" (argv[0] "-sh") as
- *    root, respawned when it exits (/etc/rc also runs in its own session on
- *    the console);
+ *  - then keeps /bin/login on the console, in a new session with the console
+ *    as controlling terminal, started again when the session ends (/etc/rc
+ *    also runs in its own session on the console). Without /bin/login there
+ *    is a root shell instead;
  *  - reaps every orphan (pid 1 semantics);
  *  - SIGTERM reboots, SIGUSR1 halts, SIGUSR2 powers off: every process gets
  *    SIGTERM, then SIGKILL, the filesystems are synced and reboot(2) is called.
@@ -30,6 +30,7 @@
 
 #define CONSOLE     "/dev/console"
 #define SHELL       "/bin/sh"
+#define LOGIN       "/bin/login"
 #define RC          "/etc/rc"
 #define TEST_RUNNER "/test/run"
 #define PATH_DEFAULT "/bin:/usr/bin:/sbin:/usr/sbin"
@@ -71,7 +72,7 @@ static int exists(const char *path)
 
 static void open_console(void)
 {
-    int fd = open(CONSOLE, O_RDWR | O_NOCTTY);
+    int fd = open(CONSOLE, O_RDWR | O_NOCTTY | O_CLOEXEC);
 
     if (fd < 0)
         return;
@@ -134,11 +135,12 @@ static int wait_for(pid_t pid)
     }
 }
 
-static pid_t spawn(const char *path, char *const argv[], int login)
+static pid_t spawn(const char *path, char *const argv[])
 {
     pid_t pid = fork();
 
     if (pid < 0) {
+        open_console();
         fprintf(stderr, "init: fork: %s\n", strerror(errno));
         return -1;
     }
@@ -159,8 +161,6 @@ static pid_t spawn(const char *path, char *const argv[], int login)
             }
             tcsetpgrp(0, getpid());
         }
-        if (login && chdir(getenv("HOME") ? getenv("HOME") : "/") < 0)
-            (void) !chdir("/");
         execv(path, argv);
         fprintf(stderr, "init: can't execute %s: %s\n", path, strerror(errno));
         _exit(127);
@@ -172,6 +172,8 @@ static void do_shutdown(int cmd)
 {
     struct timespec ts = { 0, 100000000 };
 
+    /* login takes the console away from whoever had it open */
+    open_console();
     printf("\ninit: the system is going down (%s)\n",
            cmd == RB_AUTOBOOT ? "reboot" : cmd == RB_HALT_SYSTEM ? "halt" : "power off");
     fflush(stdout);
@@ -245,32 +247,27 @@ int main(int argc, char **argv)
 
     if (exists(SHELL) && exists(RC)) {
         char *rc_argv[] = { "sh", RC, NULL };
-        pid_t pid = spawn(SHELL, rc_argv, 0);
+        pid_t pid = spawn(SHELL, rc_argv);
 
         if (pid > 0)
             wait_for(pid);
     } else if (exists(TEST_RUNNER)) {
         char *test_argv[] = { "run", NULL };
-        pid_t pid = spawn(TEST_RUNNER, test_argv, 0);
+        pid_t pid = spawn(TEST_RUNNER, test_argv);
 
         if (pid > 0)
             wait_for(pid);
     }
 
-    /* The login session */
-    setenv("HOME", "/root", 1);
-    setenv("USER", "root", 1);
-    setenv("LOGNAME", "root", 1);
-    setenv("SHELL", SHELL, 1);
-    if (!exists("/root"))
-        mkdir("/root", 0700);
     for (;;) {
-        char *sh_argv[] = { "-sh", NULL };
+        char *login_argv[] = { "login", NULL }, *sh_argv[] = { "-sh", NULL };
+        int login = access(LOGIN, X_OK) == 0;
         pid_t pid;
 
         if (shutdown_cmd)
             do_shutdown(shutdown_cmd);
-        if (!exists(SHELL)) {
+        if (!login && !exists(SHELL)) {
+            open_console();
             fprintf(stderr, "init: no %s, nothing to run\n", SHELL);
             while (!shutdown_cmd) {
                 pause();
@@ -279,11 +276,11 @@ int main(int argc, char **argv)
             continue;
         }
         started = time(NULL);
-        pid = spawn(SHELL, sh_argv, 1);
+        pid = login ? spawn(LOGIN, login_argv) : spawn(SHELL, sh_argv);
         if (pid < 0 || wait_for(pid) < 0 || shutdown_cmd)
             continue;
         if (time(NULL) - started < 2) {
-            /* The shell died at once: don't spin */
+            /* It died at once: don't spin */
             struct timespec ts = { 1, 0 };
 
             nanosleep(&ts, NULL);

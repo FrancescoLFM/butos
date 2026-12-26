@@ -29,6 +29,8 @@ struct tmpfs_dirent {
 struct tmpfs_node {
     uint32_t ino;
     mode_t mode;
+    uid_t uid;
+    gid_t gid;
     int nlink;
     uint32_t atime, mtime, ctime;
     /* Directories */
@@ -106,6 +108,8 @@ static int node_vnode(struct mount *m, struct tmpfs_node *n, struct vnode **out)
         vp = vnode_new(m, n->ino, n->mode, &tmpfs_vnode_ops, n);
         if (vp == NULL)
             return -ENOMEM;
+        vp->uid = n->uid;
+        vp->gid = n->gid;
     }
     *out = vp;
 
@@ -197,13 +201,17 @@ static int tmpfs_lookup(struct vnode *dvp, const char *name, struct vnode **out)
 static int add_node(struct vnode *dvp, const char *name, mode_t mode, struct tmpfs_node **out)
 {
     struct tmpfs_node *dir = dvp->priv, *n;
+    struct vattr va;
     int err;
 
     if (dir->nlink == 0)
         return -ENOENT;
-    n = node_new(fs_of(dvp), mode);
+    vfs_new_attr(dvp, mode, &va);
+    n = node_new(fs_of(dvp), (mode & S_IFMT) | va.mode);
     if (n == NULL)
         return -ENOMEM;
+    n->uid = va.uid;
+    n->gid = va.gid;
     err = dir_add(dir, name, n);
     if (err) {
         kfree(n);
@@ -480,6 +488,10 @@ static int tmpfs_setattr(struct vnode *vp, const struct vattr *va)
     if (va->mask & VA_MODE) {
         n->mode = (n->mode & S_IFMT) | (va->mode & 07777);
         vp->mode = n->mode;
+    }
+    if (va->mask & VA_OWNER) {
+        vp->uid = n->uid = va->uid;
+        vp->gid = n->gid = va->gid;
     }
     if (va->mask & VA_ATIME)
         n->atime = va->atime;

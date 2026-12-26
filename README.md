@@ -17,6 +17,7 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
   - procfs: `/proc/<pid>`, `meminfo`, `mounts`...
 - **Terminal**: termios ttys on the VGA console and COM1. They have a line discipline, Ctrl+C/Ctrl+Z, pseudo terminals, and a VT100/ANSI emulator on the VGA text screen.
 - **Network**: TCP/IP over an Intel 8254x (e1000) card: ARP, IPv4, ICMP, UDP, TCP, configured by DHCP; BSD sockets, `AF_UNIX` included (with descriptor passing). DNS resolver in the libc. Tools: `ifconfig route ping dhcpc host nc wget httpd telnetd`; `wget` also speaks HTTPS (TLS 1.2/1.3, `doc/tls.md`).
+- **Users** (`doc/users.md`): owners, groups and permission bits on every filesystem (FAT32 included), set-user-ID programs, hashed passwords; `login su sudo visudo passwd adduser useradd`...
 - **libc** (`userland/libc/`): C99 plus a large POSIX subset, written from scratch. It covers stdio, printf/scanf with correctly rounded floats, malloc, signals, setjmp, time, termios, dirent, regex, glob, getopt and an x87 libm. See `doc/libc.md`.
 - **Userland** (`userland/`):
   - `/bin/sh`: a POSIX shell with job control and line editing (`doc/shell.md`).
@@ -51,7 +52,7 @@ Override the toolchain prefix with `make CROSS=<prefix>` (see `toolchain.mk`).
 > make debug      # QEMU + gdb (scripts/butos.gdb)
 > make clean
 ```
-Inside butos you log in as root on the console. Try `ls -l /bin`, `ps -ef`, `cat /proc/meminfo`, `texted hello.c`, `cc -o hello hello.c && ./hello`.
+Log in as `root`: at first there is no password (`passwd` sets one, `adduser name` makes a user, `doc/users.md`). Try `ls -l /bin`, `ps -ef`, `cat /proc/meminfo`, `texted hello.c`, `cc -o hello hello.c && ./hello`.
 
 ## Project structure
 
@@ -68,7 +69,7 @@ butos/
 │   ├── sys/            system call table and handlers
 │   └── libs/           kernel string/print/klog
 ├── include/uapi/butos/ ABI headers shared by kernel and libc
-├── userland/           libc, init, sh, coreutils, text, sys, net, devel (make, tcc...), texted
+├── userland/           libc, init, sh, coreutils, text, sys, net, auth (login, sudo...), devel (make, tcc...), texted
 ├── ports/tinycc/       vendored TinyCC with the butos patches
 ├── ports/mbedtls/      vendored Mbed TLS, linked into wget
 ├── rootfs/             files copied as-is onto the partition (/etc...)

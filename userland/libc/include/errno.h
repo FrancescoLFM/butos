@@ -4,7 +4,7 @@
 #include <butos/errno.h>
 
 /* Linux numbers the kernel never returns, for source compatibility */
-#ifndef EOVERFLOW
+#ifndef EIDRM
 #define EIDRM           43
 #define ENOSTR          60
 #define ENODATA         61
@@ -14,7 +14,6 @@
 #define EPROTO          71
 #define EMULTIHOP       72
 #define EBADMSG         74
-#define EOVERFLOW       75
 #define EUSERS          87
 #define ESTALE         116
 #define EDQUOT         122

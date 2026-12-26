@@ -1,9 +1,15 @@
 #include <net/inet.h>
 #include <net/netif.h>
+#include <proc/cred.h>
 #include <libs/print.h>
 #include <libs/random.h>
 #include <libs/string.h>
 #include <butos/errno.h>
+
+int inet_may_bind(uint16_t port)
+{
+    return port == 0 || ntohs(port) >= 1024 || is_root();
+}
 
 uint16_t inet_pick_port(int (*used)(uint16_t port, uint32_t laddr), uint32_t laddr)
 {
@@ -26,6 +32,8 @@ int inet_setsockopt(struct socket *so, int level, int name, const void *val, siz
     int n;
 
     if (level == SOL_SOCKET && name == SO_BINDTODEVICE) {
+        if (!is_root())
+            return -EPERM;
         memset(ifname, 0, sizeof(ifname));
         memcpy(ifname, val, MIN(len, sizeof(ifname) - 1));
         if (ifname[0] == '\0') {

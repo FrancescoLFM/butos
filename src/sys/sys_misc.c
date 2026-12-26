@@ -38,6 +38,8 @@ long sys_sethostname(const char *uname, size_t len)
 {
     char name[BUTOS_UTS_LEN];
 
+    if (!is_root())
+        return -EPERM;
     if (len >= BUTOS_UTS_LEN)
         return -EINVAL;
     if (copy_from_user(name, uname, len))
@@ -56,6 +58,8 @@ static __noreturn void halt_forever(void)
 
 long sys_reboot(int cmd, int arg)
 {
+    if (!is_root())
+        return -EPERM;
     switch (cmd) {
     case BUTOS_RB_TEST_EXIT:
         vfs_sync();
@@ -98,6 +102,8 @@ long sys_klog(char *ubuf, size_t size, int clear)
     size_t n;
     long ret;
 
+    if (clear && !is_root())
+        return -EPERM;
     if (size > KLOG_SIZE)
         size = KLOG_SIZE;
     buf = kalloc(size ? size : 1);

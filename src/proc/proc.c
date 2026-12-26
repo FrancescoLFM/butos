@@ -217,6 +217,8 @@ pid_t proc_fork(void)
     child->pgid = parent->pgid;
     child->sid = parent->sid;
     child->umask = parent->umask;
+    child->cred = parent->cred;
+    child->nodump = parent->nodump;
     vfs_proc_fork(child, parent);
     memcpy(child->sigactions, parent->sigactions, sizeof(child->sigactions));
     child->blocked = parent->blocked;

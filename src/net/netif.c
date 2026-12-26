@@ -1,6 +1,7 @@
 #include <net/net.h>
 #include <net/netif.h>
 #include <net/ip.h>
+#include <proc/cred.h>
 #include <proc/timer.h>
 #include <arch/cpu.h>
 #include <arch/uaccess.h>
@@ -205,6 +206,24 @@ static int ifconf(unsigned long arg)
     return copy_to_user((void *) arg, &ifc, sizeof(ifc));
 }
 
+/* Requests that change the configuration */
+static int is_setting(unsigned long request)
+{
+    switch (request) {
+    case SIOCADDRT:
+    case SIOCDELRT:
+    case SIOCSIFFLAGS:
+    case SIOCSIFADDR:
+    case SIOCSIFNETMASK:
+    case SIOCSIFBRDADDR:
+    case SIOCSIFMTU:
+    case SIOCSIFNETEM:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int if_request(struct netif *ifp, unsigned long request, struct ifreq *ifr)
 {
     switch (request) {
@@ -275,6 +294,8 @@ int netif_ioctl(unsigned long request, unsigned long arg)
     uint32_t flags;
     int err;
 
+    if (is_setting(request) && !is_root())
+        return -EPERM;
     if (request == SIOCADDRT || request == SIOCDELRT)
         return route_ioctl(request, arg);
     if (request == SIOCGIFCONF)

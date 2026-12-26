@@ -13,6 +13,7 @@
 #include <include/version.h>
 #include <butos/errno.h>
 #include <butos/dirent.h>
+#include <butos/fcntl.h>
 #include <butos/mount.h>
 #include <stdarg.h>
 
@@ -134,6 +135,12 @@ static int get_node(struct mount *m, enum pkind kind, pid_t pid, int n, struct v
             kfree(pn);
             return -ENOMEM;
         }
+    }
+    if (kind >= K_PID_DIR)
+        vp->uid = vp->gid = 0;
+    if (kind >= K_PID_DIR && live_process(pid) != NULL) {
+        vp->uid = proc_owner(live_process(pid));
+        vp->gid = vp->uid == 0 ? 0 : live_process(pid)->cred.egid;
     }
     *out = vp;
 
@@ -279,6 +286,21 @@ static int procfs_readdir(struct vnode *dir, off_t *pos, filldir_t fill, void *c
     }
 }
 
+/* Descriptors and working directories are nobody else's business */
+static int procfs_permission(struct vnode *vp, int mask)
+{
+    struct pnode *n = vp->priv;
+    struct process *p;
+
+    if (n->kind == K_CWD || n->kind == K_FD_DIR || n->kind == K_FD) {
+        p = live_process(n->pid);
+        return p != NULL && may_inspect(p) ? 0 : -EACCES;
+    }
+
+    /* Even the superuser only reads */
+    return (mask & W_OK) || ((mask & X_OK) && !S_ISDIR(vp->mode)) ? -EACCES : 0;
+}
+
 /* ---- links ---- */
 
 static struct file *fd_file(struct pnode *n)
@@ -300,6 +322,12 @@ static int procfs_readlink(struct vnode *vp, char *buf, size_t size)
 
     if (tmp == NULL)
         return -ENOMEM;
+    if (n->kind != K_SELF)
+        err = procfs_permission(vp, R_OK);
+    if (err) {
+        kfree(tmp);
+        return err;
+    }
     switch (n->kind) {
     case K_SELF:
         ksnprintf(tmp, PATH_MAX, "%d", current->pid);
@@ -350,7 +378,10 @@ static int procfs_follow(struct vnode *vp, struct vnode **out, struct file **fou
     struct pnode *n = vp->priv;
     struct process *p;
     struct file *f;
+    int err = procfs_permission(vp, R_OK);
 
+    if (err)
+        return err;
     if (n->kind == K_CWD) {
         p = live_process(n->pid);
         if (p == NULL)
@@ -456,7 +487,8 @@ static void gen_mounts(struct text *t)
             strcpy(path, "/");
         else if (vfs_path_of(m->covered, path, PATH_MAX) < 0)
             continue;
-        add(t, "%s %s %s %s 0 0\n", m->source, path, m->type->name, (m->flags & MS_RDONLY) ? "ro" : "rw");
+        add(t, "%s %s %s %s%s 0 0\n", m->source, path, m->type->name, (m->flags & MS_RDONLY) ? "ro" : "rw",
+            (m->flags & MS_NOSUID) ? ",nosuid" : "");
     }
     kfree(path);
 }
@@ -546,7 +578,7 @@ static int gen_process(struct text *t, struct pnode *n)
         return -ESRCH;
     switch (n->kind) {
     case K_STATUS:
-        cwd = kalloc(PATH_MAX);
+        cwd = may_inspect(p) ? kalloc(PATH_MAX) : NULL;
         if (cwd != NULL) {
             vp = vfs_cwd(p);
             if (vfs_path_of(vp, cwd, PATH_MAX) < 0)
@@ -555,7 +587,13 @@ static int gen_process(struct text *t, struct pnode *n)
         }
         add(t, "Name:\t%s\nUmask:\t%04o\nState:\t%s\n", p->name, p->umask, state_names[p->state]);
         add(t, "Tgid:\t%d\nPid:\t%d\nPPid:\t%d\n", p->pid, p->pid, p->parent ? p->parent->pid : 0);
-        add(t, "Pgid:\t%d\nSid:\t%d\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n", p->pgid, p->sid);
+        add(t, "Pgid:\t%d\nSid:\t%d\n", p->pgid, p->sid);
+        /* The fourth one is the user of file accesses on Linux */
+        add(t, "Uid:\t%u\t%u\t%u\t%u\n", p->cred.uid, p->cred.euid, p->cred.suid, p->cred.euid);
+        add(t, "Gid:\t%u\t%u\t%u\t%u\nGroups:\t", p->cred.gid, p->cred.egid, p->cred.sgid, p->cred.egid);
+        for (int i = 0; i < p->cred.ngroups; i++)
+            add(t, "%u ", p->cred.groups[i]);
+        add(t, "\n");
         add(t, "Tty:\t%s\nCwd:\t%s\n", p->ctty != NULL ? p->ctty->name : "?", cwd != NULL ? cwd : "?");
         add(t, "VmRSS:\t%u kB\n", p->mm ? (unsigned) (p->mm->resident * 4) : 0);
         {
@@ -686,6 +724,7 @@ static const struct vnode_ops procfs_vnode_ops = {
     .readlink = procfs_readlink,
     .read = procfs_read,
     .getattr = procfs_getattr,
+    .permission = procfs_permission,
     .open = procfs_open,
     .close = procfs_close,
     .inactive = procfs_inactive,
@@ -695,6 +734,7 @@ static const struct vnode_ops procfs_magic_ops = {
     .readlink = procfs_readlink,
     .follow = procfs_follow,
     .getattr = procfs_getattr,
+    .permission = procfs_permission,
     .inactive = procfs_inactive,
 };
 

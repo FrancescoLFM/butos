@@ -56,9 +56,10 @@ char *getenv(const char *name)
     return i < 0 ? NULL : environ[i] + len + 1;
 }
 
+/* Ignores the environment in a set-id program */
 char *secure_getenv(const char *name)
 {
-    return getenv(name);
+    return __libc_secure ? NULL : getenv(name);
 }
 
 /* Puts `entry` in environ, replacing the variable at index `i` (or appending if i < 0) */

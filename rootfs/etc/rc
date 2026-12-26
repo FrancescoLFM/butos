@@ -1,5 +1,5 @@
 #!/bin/sh
-# /etc/rc: run once by init at boot, before the login shell.
+# /etc/rc: run once by init at boot, before the login prompt.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin
 export PATH
 
@@ -9,13 +9,6 @@ export PATH
 # Network: address, default route and /etc/resolv.conf from DHCP, in the background
 if ifconfig eth0 > /dev/null 2>&1; then
     dhcpc -b eth0
-fi
-
-# Banner
-if [ -r /etc/motd ]; then
-    while IFS= read -r line; do
-        printf '%s\n' "$line"
-    done < /etc/motd
 fi
 
 # Local additions

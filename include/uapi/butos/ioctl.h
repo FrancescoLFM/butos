@@ -26,6 +26,9 @@
 #define FIOCLEX         0x5451
 
 /* Butos console requests */
+/* Like vhangup(2): whoever has the terminal open loses it, but not whoever opens it
+   from now on, so a new login has it for itself. For the superuser */
+#define TIOCVHANGUP     0x5437
 #define KDSETKEYMAP     0x4B80  /* const char *name ("it", "us") */
 #define KDGETKEYMAP     0x4B81  /* char name[16] */
 #define KDLISTKEYMAP    0x4B82  /* char buf[256]: names separated by spaces */

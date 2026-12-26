@@ -195,7 +195,7 @@ int chown(const char *path, uid_t uid, gid_t gid)
 
 int lchown(const char *path, uid_t uid, gid_t gid)
 {
-    return chown(path, uid, gid);
+    return __sc3(SYS_lchown, path, uid, gid);
 }
 
 int utime(const char *path, const struct utimbuf *times)

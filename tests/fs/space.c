@@ -88,14 +88,16 @@ static void times_and_modes(const char *dir, int fat)
     CHECK_EQ(sc2(stat, path, &st), 0);
     CHECK(st.st_mtime >= st2.st_mtime);
 
-    /* Read-only files: no write access, but they can be read and removed */
+    /* Read-only files: no write access (but for root), and they can be read and removed */
     CHECK_EQ(sc2(chmod, path, 0444), 0);
     CHECK_EQ(sc2(stat, path, &st), 0);
     CHECK_EQ(st.st_mode & 0222, 0);
     CHECK_EQ(sc2(access, path, R_OK), 0);
-    CHECK_EQ(sc2(access, path, W_OK), -EACCES);
+    CHECK_EQ(sc2(access, path, W_OK), 0);
+    CHECK_EQ(sc3(setresuid, -1, 1000, -1), 0);
     CHECK_EQ(sc3(open, path, O_WRONLY, 0), -EACCES);
     CHECK_EQ(sc3(open, path, O_RDWR | O_TRUNC, 0), -EACCES);
+    CHECK_EQ(sc3(setresuid, -1, 0, -1), 0);
     fd = sc3(open, path, O_RDONLY, 0);
     CHECK(fd >= 0);
     CHECK_EQ(sc2(fchmod, fd, 0644), 0);
@@ -103,8 +105,8 @@ static void times_and_modes(const char *dir, int fat)
     CHECK_EQ(sc2(access, path, W_OK), 0);
     CHECK_EQ(sc2(chmod, path, 0444), 0);
     CHECK_EQ(sc1(unlink, path), 0);
-    if (!fat) {
-        /* tmpfs keeps every permission bit */
+    {
+        /* Every permission bit is kept */
         CHECK(write_file(path, "x", 1) == 1);
         CHECK_EQ(sc2(chmod, path, 0751), 0);
         CHECK_EQ(sc2(stat, path, &st), 0);

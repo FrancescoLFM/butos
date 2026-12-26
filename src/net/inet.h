@@ -11,6 +11,8 @@
 #define PORT_EPHEMERAL_END  60999
 
 /* Picks a free local port (network order, 0 if there is none); used tells whether one is taken */
+/* Ports below 1024 (network order) are for the superuser */
+int inet_may_bind(uint16_t port);
 uint16_t inet_pick_port(int (*used)(uint16_t port, uint32_t laddr), uint32_t laddr);
 /* Options of every protocol: IP_TTL, SO_BINDTODEVICE */
 int inet_setsockopt(struct socket *so, int level, int name, const void *val, size_t len);

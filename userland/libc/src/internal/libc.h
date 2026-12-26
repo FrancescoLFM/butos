@@ -11,6 +11,8 @@
 extern char **environ;
 extern char *__progname;
 extern size_t __libc_pagesize;
+/* The program has more privileges than whoever started it */
+extern int __libc_secure;
 
 /* stdio: flush every open stream (exit, abort) */
 void __stdio_exit(void);

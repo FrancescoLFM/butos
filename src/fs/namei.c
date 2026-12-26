@@ -3,6 +3,7 @@
 #include <mm/kheap.h>
 #include <libs/string.h>
 #include <butos/errno.h>
+#include <butos/fcntl.h>
 
 int vfs_lookup(struct vnode *dir, const char *name, struct vnode **out)
 {
@@ -138,6 +139,9 @@ int namei(const char *path, int flags, struct nameidata *nd)
             break;
         }
 
+        err = vfs_permission(dir, X_OK);
+        if (err)
+            break;
         err = vfs_lookup(dir, nd->last, &vp);
         if (err) {
             if (err == -ENOENT && last && (flags & NI_PARENT)) {
@@ -175,6 +179,12 @@ int namei(const char *path, int flags, struct nameidata *nd)
         } else if (S_ISLNK(vp->mode) && (!last || (flags & NI_FOLLOW) || trailing)) {
             if (++links > SYMLOOP_MAX) {
                 err = -ELOOP;
+                break;
+            }
+            /* In a directory like /tmp, a link of somebody else is likely a trap */
+            if ((dir->mode & (S_ISVTX | S_IWOTH)) == (S_ISVTX | S_IWOTH) &&
+                vp->uid != current->cred.euid && vp->uid != dir->uid) {
+                err = -EACCES;
                 break;
             }
             err = splice_link(vp, buf, rest);

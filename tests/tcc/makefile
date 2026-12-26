@@ -52,6 +52,7 @@ install: all
 	rm -rf $(DEST)
 	mkdir -p $(DEST)/data/tests2 $(DEST)/data/self
 	cp $(TESTS) $(DEST)/
+	$(STRIP) --strip-debug $(addprefix $(DEST)/,$(TESTS))
 	cp -R data/. $(DEST)/data/
 	for t in $(T2); do cp $(T2SRC)/$$t.c $(T2SRC)/$$t.expect $(DEST)/data/tests2/ || exit 1; done
 	cp $(T2SRC)/*.h $(DEST)/data/tests2/

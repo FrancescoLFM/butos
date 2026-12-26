@@ -6,6 +6,7 @@
 #include <arch/fpu.h>
 #include <fs/file.h>
 #include <fs/path.h>
+#include <proc/cred.h>
 #include <butos/signal.h>
 
 #define KSTACK_SIZE     (16 * 1024)
@@ -56,6 +57,9 @@ struct process {
     uint8_t *fpu;               /* FXSAVE area, saved on context switch */
     uint32_t syscall_nr;        /* EAX on system call entry (for restarts) */
     int restart_syscall;        /* the last system call returned -ERESTARTSYS */
+
+    struct cred cred;
+    int nodump;                 /* holds more than its user could get (see cred.c) */
 
     /* Files */
     struct fdtable fds;

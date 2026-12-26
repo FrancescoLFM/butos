@@ -228,6 +228,11 @@ int main(int argc, char **argv, char **envp)
     int i = 1, cflag = 0, iset = 0, mset = 0;
     struct source *src;
 
+    /* system() in a careless set-id program must not give its privileges away */
+    if (getegid() != getgid() && setgid(getgid()) < 0)
+        return 126;
+    if (geteuid() != getuid() && setuid(getuid()) < 0)
+        return 126;
     rootpid = getpid();
     vars_init(envp);
     arg0 = argv[0] != NULL ? argv[0] : SH_NAME;

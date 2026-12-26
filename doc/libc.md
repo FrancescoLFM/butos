@@ -145,8 +145,9 @@ The native compiler uses the installed tree directly:
   (linear time), subexpressions by a backtracking pass on the found span.
 * `getopt`, `getopt_long`, `getopt_long_only` (GNU permutation, `+`/`-`
   prefixes, `POSIXLY_CORRECT`).
-* pwd.h/grp.h from `/etc/passwd` and `/etc/group` (built-in `root` entries
-  when the files are missing), `getlogin`, `err.h`, syslog (to stderr),
+* pwd.h/grp.h/shadow.h from `/etc/passwd`, `/etc/group` and `/etc/shadow` (built-in
+  `root` entries when the first two are missing), `initgroups`, `lckpwdf`, `crypt`
+  (SHA-256 and SHA-512), `getlogin`, `secure_getenv` (`AT_SECURE`), `err.h`, syslog (to stderr),
   `locale.h`/`langinfo.h` (C/POSIX/C.UTF-8), `sysconf/pathconf/confstr`.
 * math.h: the whole C99 set for float/double/long double on the x87 FPU
   (`fsin`, `fyl2x`, `f2xm1`, `fpatan`, `fprem1`...), plus `fenv.h`.
@@ -162,8 +163,7 @@ The native compiler uses the installed tree directly:
 * `fcntl` record locks always succeed (`F_GETLK` reports `F_UNLCK`), `flock`
   is a no-op; `setitimer` only supports `ITIMER_REAL` with second resolution
   (it is built on `alarm`).
-* `crypt` does not hash.
-* `grantpt` has nothing to do: every process is root. `<pty.h>` has `openpty`,
+* `grantpt` has nothing to do: the kernel gives a terminal to whoever opened its master. `<pty.h>` has `openpty`,
   `forkpty` and `login_tty`.
 * Patterns with backreferences use only the backtracking matcher, bounded by
   a step budget (exotic patterns may be cut short); POSIX rules for which

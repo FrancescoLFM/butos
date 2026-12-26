@@ -123,7 +123,7 @@ mask. The restorer issues `SYS_sigreturn`. The libc always installs handlers wit
   lookup with `.`, `..` and mount points, vnode cache keyed by (fs, inode number).
 * FAT32 supports long file names (read and write), rename, truncate, timestamps.
   Mode is synthesized: directories 0755, files 0755 (0555 if read-only attribute).
-  All files belong to uid 0 / gid 0.
+  Files have an owner, a group and all the permission bits (doc/users.md).
 * Standard streams: init opens `/dev/console` as fd 0, 1, 2; children inherit them.
 
 ## Terminal
@@ -186,31 +186,30 @@ details the contract above:
   AT_UID, AT_GID (0), AT_NULL.
 * VFS (`fs/vfs.c`, `fs/namei.c`): refcounted vnodes cached by (mount, inode
   number), mount table with `/` (FAT32 on the first FAT partition of the boot disk),
-  `/dev` (devfs), `/proc` (procfs), `/tmp` (tmpfs); `mount(2)` accepts `tmpfs`,
+  `/dev` (devfs), `/proc` (procfs), `/tmp` and `/run` (tmpfs); `mount(2)` accepts `tmpfs`,
   `procfs`/`proc`, `devfs` and `fat32`/`vfat` (one mount per block device);
   `umount` fails with EBUSY while files, working directories or sub-mounts are in
   use. Path walks follow symlinks (ELOOP after 16) and cross mount points both
   ways. The working directory is a vnode reference; `getcwd` rebuilds the path by
   walking `..` and searching each parent's entries. `rename` is atomic per filesystem
   and fails with EXDEV across mounts; `rmdir` of a mount point or of a process's
-  working directory gives EBUSY. Files can be unlinked while open. No permission
-  checks beyond the mode bits (everybody is root): `access(W_OK)` and opening for
-  writing fail with EACCES on files without write bits and EROFS on read-only mounts;
-  `exec` needs an execute bit (EACCES).
+  working directory gives EBUSY. Files can be unlinked while open. Permissions
+  are checked in `vfs.c` and `namei.c`, never by the filesystems; writing on read-only mounts
+  gives EROFS; `exec` needs an execute bit (EACCES), not to read the file.
 * FAT32: long file names (read and write, UTF-8 at the system call boundary,
   case-preserving, case-insensitive lookup, `NAME~N` aliases, 255 characters), rename,
   truncate (holes are zero-filled clusters), modification/creation/access dates from
   the RTC (access dates have a one day resolution), statvfs. Inode numbers: a
   directory's first cluster, or the position of a file's short entry (so a renamed
-  file changes inode number). chmod only toggles the read-only attribute (driven by
-  `S_IWUSR`); `link`/`symlink` give EPERM; `chown` accepts only uid/gid 0. Writes go
+  file changes inode number). Mode and owner are kept in the creation time (`fat32.h`),
+  with the read-only attribute following `S_IWUSR`; `link`/`symlink` give EPERM. Writes go
   through a 2 MiB sector cache, synced on metadata changes, on the close of a written
   file, on `fsync`/`sync` and at reboot.
 * tmpfs: regular files (sparse 4 KiB pages), directories, hard and symbolic links,
-  full permission bits and timestamps, limited to half of the RAM.
+  permissions and timestamps, limited to half of the RAM.
 * devfs: `null zero full random urandom console tty ttyS0 ptmx hda hda<N>`, `pts/<n>` and the links
-  `fd stdin stdout stderr` into `/proc/self/fd`; nothing can be created, chmod/utime
-  are accepted and ignored. `random` and `urandom` are the same ChaCha20
+  `fd stdin stdout stderr` into `/proc/self/fd`; nothing can be created, owners and modes
+  last until the reboot (those of a pty as long as it), utime is ignored. `random` and `urandom` are the same ChaCha20
   generator, fit for keys (sources in doc/tls.md). Block devices are read/write by sector
   with no cache coherence with a mounted filesystem.
 * procfs: `self`, `<pid>/{status,stat,cmdline,cwd,fd/<n>}`, `meminfo`, `uptime`,
@@ -243,8 +242,15 @@ details the contract above:
   first byte they were sent with, and a read never joins data sent with different ones.
   Sockets that are only reachable from each other's queues are found by a mark and sweep
   (`unix_gc`) whenever an AF_UNIX socket is closed.
-* `telnetd`: a root shell for whoever connects, without a password (there are none) and in
-  clear text. Never started by the system.
+* Users (doc/users.md): real, effective and saved ids and up to 32 supplementary groups for
+  each process (`proc/cred.c`), checked by the VFS (`vfs_permission`), `kill` and the
+  privileged system calls. Effective uid 0 may do everything: there are no capabilities.
+  Set-id programs work (not from `/tmp` and `/run`, mounted nosuid). A process that changed
+  identity without exec is closed to its new user (`/proc/<pid>/{fd,cwd}`).
+* `TIOCVHANGUP` (root only) revokes every open descriptor of a terminal: `login` uses it so
+  that nothing left behind by the previous user reads the next password.
+* `telnetd` runs `/bin/login`: only users with a password, not root, and in clear text. Never
+  started by the system.
 * IPv4: loopback and one Ethernet driver (Intel 8254x, `eth0`), ARP, static routes,
   fragmentation and reassembly, ICMP echo and errors. No forwarding, no multicast.
 * TCP: RFC 9293 with NewReno congestion control, RFC 6298 retransmission timer (200 ms
@@ -264,7 +270,7 @@ details the contract above:
   exit code `2n+1`); POWEROFF tries the ACPI ports of QEMU (0x604, 0xB004, 0x4004).
 * Temporary `/sbin/init` (`userland/init/`, raw system calls, no libc) until the
   libc-based one: opens `/dev/console` as 0/1/2, runs `/bin/sh /etc/rc` (if both
-  exist) or `/test/run`, then respawns `/bin/sh` or just reaps orphans.
+  exist) or `/test/run`, then respawns `/bin/login` (`/bin/sh` without it) or just reaps orphans.
 * Tests: raw-syscall programs in `tests/kernel/` and `tests/fs/` (shared runtime in `tests/rt/`,
   helpers in `tests/kernel/bin/`), ELF runner `tests/runner/` installed as
   `/test/run`; `tests/makefile` builds every `tests/*/makefile` (target `install`,

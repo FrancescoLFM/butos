@@ -1,13 +1,13 @@
 /*
- * telnetd - login shells over the network (RFC 854)
+ * telnetd - logins over the network (RFC 854)
  *
  *   telnetd [-f] [-a address] [-p port]
  *
  *   -f  stay in the foreground
  *
- * Every connection gets a shell on a pseudo terminal, like the console.
- * There are no passwords here and nothing is encrypted: whoever reaches the
- * port is root, so it's only for a port that is not reachable by others.
+ * Every connection gets /bin/login on a pseudo terminal. It lets in the users
+ * with a password, but not root (/etc/securetty). Nothing is encrypted, the
+ * password included, so this is for networks where nobody listens.
  *
  * Options: the server echoes and suppresses go ahead (so clients send every
  * character at once), the client tells its window size (NAWS) and terminal
@@ -19,9 +19,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pty.h>
-#include <pwd.h>
 #include <signal.h>
-#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include "netutil.h"
@@ -47,6 +45,7 @@ static struct buffer to_net, to_pty;
 static struct winsize window = { 24, 80, 0, 0 };
 static char term[32] = "";      /* "" until the client tells it */
 static int no_term;             /* it won't */
+static char peer_name[INET_ADDRSTRLEN];
 
 static long now_ms(void)
 {
@@ -274,31 +273,17 @@ static int read_terminal(void)
     return n > 0 ? 1 : -1;
 }
 
-static void shell(void)
+/* login asks who it is, and refuses root: the network is not a safe place for its password */
+static void session(void)
 {
-    static char home[128], user[64], termvar[48], *env[8];
-    struct passwd *pw = getpwuid(0);
-    const char *tty = ttyname(0);
-    struct utsname un;
-    int n = 0;
+    static char termvar[48], *env[3];
 
     signal(SIGPIPE, SIG_DFL);
     signal(SIGCHLD, SIG_DFL);
-    snprintf(home, sizeof(home), "HOME=%s", pw != NULL ? pw->pw_dir : "/");
-    snprintf(user, sizeof(user), "USER=%s", pw != NULL ? pw->pw_name : "root");
     snprintf(termvar, sizeof(termvar), "TERM=%s", term[0] != '\0' ? term : "vt100");
-    env[n++] = home;
-    env[n++] = user;
-    env[n++] = termvar;
-    env[n++] = "SHELL=/bin/sh";
-    env[n++] = "PATH=/bin:/usr/bin:/sbin:/usr/sbin";
-    env[n] = NULL;
-    if (uname(&un) == 0 && tty != NULL)
-        printf("%s %s (%s) (%s)\n\n", un.sysname, un.release, un.nodename, tty + strlen("/dev/"));
-    fflush(stdout);
-    if (chdir(home + strlen("HOME=")) < 0 && chdir("/") < 0)
-        _exit(1);
-    execle("/bin/sh", "-sh", (char *) NULL, env);
+    env[0] = termvar;
+    env[1] = "PATH=/bin:/usr/bin:/sbin:/usr/sbin";
+    execle("/bin/login", "login", "-h", peer_name, (char *) NULL, env);
     _exit(127);
 }
 
@@ -344,7 +329,7 @@ static void serve(int fd)
         return;
     }
     if (pid == 0)
-        shell();
+        session();
     fcntl(master, F_SETFL, O_NONBLOCK);
     fcntl(master, F_SETFD, FD_CLOEXEC);
 
@@ -428,7 +413,7 @@ int main(int argc, char **argv)
     if (bind(l, ai->ai_addr, ai->ai_addrlen) < 0 || listen(l, 8) < 0)
         err(1, "port %s", port);
     freeaddrinfo(ai);
-    warnx("root shells on port %s, without a password", port);
+    warnx("logins on port %s: passwords are sent in the clear", port);
     if (!foreground && daemon(0, 0) < 0)
         err(1, "daemon");
     memset(&sa, 0, sizeof(sa));
@@ -436,6 +421,8 @@ int main(int argc, char **argv)
     sigaction(SIGCHLD, &sa, NULL);
 
     for (;;) {
+        struct sockaddr_in peer;
+        socklen_t len = sizeof(peer);
         pid_t pid;
         int fd;
 
@@ -443,7 +430,7 @@ int main(int argc, char **argv)
             clients--;
         if (clients >= CLIENTS_MAX)
             continue;
-        fd = accept4(l, NULL, NULL, SOCK_CLOEXEC);
+        fd = accept4(l, (struct sockaddr *) &peer, &len, SOCK_CLOEXEC);
         if (fd < 0) {
             if (errno != EINTR && errno != ECONNABORTED)
                 sleep(1);       /* out of memory or descriptors: it may pass */
@@ -452,6 +439,7 @@ int main(int argc, char **argv)
         pid = fork();
         if (pid == 0) {
             close(l);
+            inet_ntop(AF_INET, &peer.sin_addr, peer_name, sizeof(peer_name));
             serve(fd);
             _exit(0);
         }

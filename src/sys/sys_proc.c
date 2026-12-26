@@ -100,15 +100,90 @@ long sys_getsid(pid_t pid)
     return p != NULL ? p->sid : -ESRCH;
 }
 
-/* Single user system: everything runs as root */
 long sys_getuid(void)
 {
+    return (long) current->cred.uid;
+}
+
+long sys_geteuid(void)
+{
+    return (long) current->cred.euid;
+}
+
+long sys_getgid(void)
+{
+    return (long) current->cred.gid;
+}
+
+long sys_getegid(void)
+{
+    return (long) current->cred.egid;
+}
+
+long sys_setuid(uid_t uid)
+{
+    return cred_setuid(uid);
+}
+
+long sys_setgid(gid_t gid)
+{
+    return cred_setgid(gid);
+}
+
+long sys_setresuid(uid_t r, uid_t e, uid_t s)
+{
+    return cred_setresuid(r, e, s);
+}
+
+long sys_setresgid(gid_t r, gid_t e, gid_t s)
+{
+    return cred_setresgid(r, e, s);
+}
+
+static long put_ids(uid_t *ur, uid_t *ue, uid_t *us, uid_t r, uid_t e, uid_t s)
+{
+    if (copy_to_user(ur, &r, sizeof(r)) || copy_to_user(ue, &e, sizeof(e)) || copy_to_user(us, &s, sizeof(s)))
+        return -EFAULT;
+
     return 0;
 }
 
-long sys_setuid(unsigned int uid)
+long sys_getresuid(uid_t *r, uid_t *e, uid_t *s)
 {
-    return uid == 0 ? 0 : -EPERM;
+    return put_ids(r, e, s, current->cred.uid, current->cred.euid, current->cred.suid);
+}
+
+long sys_getresgid(gid_t *r, gid_t *e, gid_t *s)
+{
+    return put_ids(r, e, s, current->cred.gid, current->cred.egid, current->cred.sgid);
+}
+
+long sys_getgroups(int count, gid_t *ulist)
+{
+    const struct cred *c = &current->cred;
+
+    if (count < 0 || (count > 0 && count < c->ngroups))
+        return -EINVAL;
+    if (count > 0 && copy_to_user(ulist, c->groups, (size_t) c->ngroups * sizeof(gid_t)))
+        return -EFAULT;
+
+    return c->ngroups;
+}
+
+long sys_setgroups(int count, const gid_t *ulist)
+{
+    gid_t groups[NGROUPS_MAX];
+
+    if (!is_root())
+        return -EPERM;
+    if (count < 0 || count > NGROUPS_MAX)
+        return -EINVAL;
+    if (copy_from_user(groups, ulist, (size_t) count * sizeof(gid_t)))
+        return -EFAULT;
+    memcpy(current->cred.groups, groups, (size_t) count * sizeof(gid_t));
+    current->cred.ngroups = count;
+
+    return 0;
 }
 
 long sys_sched_yield(void)

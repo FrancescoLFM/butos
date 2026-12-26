@@ -109,6 +109,14 @@
 #define SYS_shutdown        96   /* (fd, how) */
 #define SYS_setsockopt      97   /* (fd, level, name, val, len) */
 #define SYS_getsockopt      98   /* (fd, level, name, val, socklen_t *) */
+#define SYS_setresuid       99   /* (real, effective, saved), -1 leaves one alone */
+#define SYS_getresuid       100  /* (uid_t *, uid_t *, uid_t *) */
+#define SYS_setresgid       101
+#define SYS_getresgid       102
+#define SYS_getgroups       103  /* (count, gid_t *) -> supplementary groups, only counted if count is 0 */
+#define SYS_setgroups       104  /* (count, const gid_t *) */
+#define SYS_lchown          105  /* (path, uid, gid), doesn't follow links */
+#define SYS_fchown          106  /* (fd, uid, gid) */
 
 #define SYS_MAX             128
 

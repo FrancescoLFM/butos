@@ -10,6 +10,7 @@
 #include <libs/string.h>
 #include <butos/errno.h>
 #include <butos/mman.h>
+#include <butos/mount.h>
 
 #define INTERP_DEPTH_MAX    4
 #define SHEBANG_MAX         128
@@ -250,21 +251,19 @@ static int exec_image(struct process *p, const char *path, struct strvec *argv, 
     struct mm *mm = NULL, *old;
     uint8_t *chunk = NULL;
     uintptr_t brk = 0, sp, phdr_addr = 0;
-    uint32_t auxv[16];
+    uint32_t auxv[32];
+    struct cred cred;
+    int nodump;
     int auxc = 0;
     ssize_t r;
     int err;
 
-    err = vfs_open(path, O_RDONLY, 0, &f);
+    err = vfs_open_exec(path, &f);
     if (err)
         return err;
     err = f->ops->stat(f, &st);
     if (err)
         goto out;
-    if (!S_ISREG(st.st_mode) || !(st.st_mode & 0111)) {
-        err = -EACCES;
-        goto out;
-    }
 
     r = read_at(f, 0, line, sizeof(line) - 1);
     if (r < 0) {
@@ -345,12 +344,23 @@ static int exec_image(struct process *p, const char *path, struct strvec *argv, 
     }
     auxv[auxc * 2] = AT_PAGESZ;         auxv[auxc++ * 2 + 1] = PAGE_SIZE;
     auxv[auxc * 2] = AT_ENTRY;          auxv[auxc++ * 2 + 1] = eh.e_entry;
-    auxv[auxc * 2] = AT_UID;            auxv[auxc++ * 2 + 1] = 0;
-    auxv[auxc * 2] = AT_GID;            auxv[auxc++ * 2 + 1] = 0;
+    /* The new identity is needed for the stack, but p gets it only when nothing can fail
+       anymore. The set-id bits of a script are ignored: only programs get here */
+    cred = p->cred;
+    nodump = p->nodump;
+    cred_exec(p, (f->vnode->mnt->flags & MS_NOSUID) ? 0 : st.st_mode, st.st_uid, st.st_gid);
+    auxv[auxc * 2] = AT_UID;            auxv[auxc++ * 2 + 1] = p->cred.uid;
+    auxv[auxc * 2] = AT_EUID;           auxv[auxc++ * 2 + 1] = p->cred.euid;
+    auxv[auxc * 2] = AT_GID;            auxv[auxc++ * 2 + 1] = p->cred.gid;
+    auxv[auxc * 2] = AT_EGID;           auxv[auxc++ * 2 + 1] = p->cred.egid;
+    auxv[auxc * 2] = AT_SECURE;         auxv[auxc++ * 2 + 1] = (uint32_t) p->nodump;
     auxv[auxc * 2] = AT_NULL;           auxv[auxc++ * 2 + 1] = 0;
     err = build_stack(mm, argv, envp, auxv, auxc, &sp);
-    if (err)
+    if (err) {
+        p->cred = cred;
+        p->nodump = nodump;
         goto out;
+    }
 
     /* Point of no return: switch to the new image */
     old = p->mm;
@@ -459,6 +469,9 @@ long exec_user(const char *upath, char *const *uargv, char *const *uenvp)
         err = copy_strvec(&args, uargv);
     if (err >= 0)
         err = copy_strvec(&env, uenvp);
+    /* Programs take argv[0] for granted, and privileged ones have been fooled this way */
+    if (err >= 0 && args.count == 0)
+        err = sv_push(&args, "", 0);
     if (err >= 0)
         err = exec_image(current, path, &args, &env, 0);
     sv_free(&args);

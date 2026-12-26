@@ -168,39 +168,66 @@ int setgid(gid_t gid)
     return __sc1(SYS_setgid, gid);
 }
 
-int seteuid(uid_t uid)
+int seteuid(uid_t id)
 {
-    return setuid(uid);
+    return setresuid((uid_t) -1, id, (uid_t) -1);
 }
 
-int setegid(gid_t gid)
+int setresuid(uid_t r, uid_t e, uid_t s)
 {
-    return setgid(gid);
+    return __sc3(SYS_setresuid, r, e, s);
 }
 
+int getresuid(uid_t *r, uid_t *e, uid_t *s)
+{
+    return __sc3(SYS_getresuid, r, e, s);
+}
+
+/* The saved id follows the effective one, unless the process only goes back to the real one */
 int setreuid(uid_t r, uid_t e)
 {
-    return setuid(e != (uid_t) -1 ? e : r);
+    uid_t real, eff, saved;
+
+    getresuid(&real, &eff, &saved);
+    if (r != (uid_t) -1 || (e != (uid_t) -1 && e != real))
+        saved = e != (uid_t) -1 ? e : eff;
+    return setresuid(r, e, saved);
 }
 
+int setegid(gid_t id)
+{
+    return setresgid((gid_t) -1, id, (gid_t) -1);
+}
+
+int setresgid(gid_t r, gid_t e, gid_t s)
+{
+    return __sc3(SYS_setresgid, r, e, s);
+}
+
+int getresgid(gid_t *r, gid_t *e, gid_t *s)
+{
+    return __sc3(SYS_getresgid, r, e, s);
+}
+
+/* The saved id follows the effective one, unless the process only goes back to the real one */
 int setregid(gid_t r, gid_t e)
 {
-    return setgid(e != (gid_t) -1 ? e : r);
+    gid_t real, eff, saved;
+
+    getresgid(&real, &eff, &saved);
+    if (r != (gid_t) -1 || (e != (gid_t) -1 && e != real))
+        saved = e != (gid_t) -1 ? e : eff;
+    return setresgid(r, e, saved);
 }
 
 int getgroups(int size, gid_t list[])
 {
-    if (size == 0)
-        return 1;
-    list[0] = getgid();
-    return 1;
+    return __sc2(SYS_getgroups, size, list);
 }
 
 int setgroups(size_t size, const gid_t *list)
 {
-    (void) size;
-    (void) list;
-    return getuid() == 0 ? 0 : (errno = EPERM, -1);
+    return __sc2(SYS_setgroups, size, list);
 }
 
 int uname(struct utsname *u)

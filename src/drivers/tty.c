@@ -397,6 +397,17 @@ void tty_hangup(struct tty *t)
 
 /* ---- file ops ---- */
 
+/* The position of a terminal has no meaning: it keeps the generation it was opened in */
+static int is_revoked(const struct file *f)
+{
+    return f->offset != ((const struct tty *) f->priv)->generation;
+}
+
+static int is_hung(const struct file *f)
+{
+    return ((const struct tty *) f->priv)->hung || is_revoked(f);
+}
+
 static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
 {
     struct tty *t = f->priv;
@@ -406,7 +417,7 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
     int err;
 
     (void) pos;
-    if (n == 0)
+    if (n == 0 || is_revoked(f))
         return 0;
     err = check_bg(t, SIGTTIN);
     if (err)
@@ -414,7 +425,7 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
     flags = irq_save();
     if (t->tios.c_lflag & ICANON) {
         while (t->rcount == 0) {
-            if (t->hung) {
+            if (is_hung(f)) {
                 irq_restore(flags);
                 return 0;
             }
@@ -427,7 +438,8 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
                 return -ERESTARTSYS;
             }
         }
-        while (done < n && t->rcount > 0) {
+        /* The input is for the new owner of the terminal */
+        while (done < n && t->rcount > 0 && !is_revoked(f)) {
             uint16_t c = t->rbuf[t->rhead];
 
             t->rhead = (t->rhead + 1) % TTY_BUF;
@@ -448,7 +460,7 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
         unsigned vmin = t->tios.c_cc[VMIN], vtime = t->tios.c_cc[VTIME];
         uint32_t tmo = vtime * (BUTOS_HZ / 10);
 
-        if (t->hung) {
+        if (is_hung(f)) {
             /* Only what is left */
         } else if (f->flags & O_NONBLOCK) {
             if (t->rcount == 0) {
@@ -466,7 +478,7 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
         } else if (vmin > 0) {
             size_t want = MIN((size_t) vmin, n);
 
-            while (t->rcount < want && !t->hung) {
+            while (t->rcount < want && !is_hung(f)) {
                 err = sleep_on(&t->read_wait, (vtime > 0 && t->rcount > 0) ? tmo : 0);
                 if (err == -EINTR) {
                     if (t->rcount > 0)
@@ -478,7 +490,8 @@ static ssize_t tty_read(struct file *f, void *buf, size_t n, off_t *pos)
                     break;
             }
         }
-        while (done < n && t->rcount > 0) {
+        /* The input is for the new owner of the terminal */
+        while (done < n && t->rcount > 0 && !is_revoked(f)) {
             uint16_t c = t->rbuf[t->rhead];
 
             t->rhead = (t->rhead + 1) % TTY_BUF;
@@ -510,7 +523,7 @@ static ssize_t tty_write(struct file *f, const void *buf, size_t n, off_t *pos)
         size_t chunk = MIN(n - done, (size_t) 256);
         uint32_t flags = irq_save();
 
-        err = t->hung ? -EIO : 0;
+        err = is_hung(f) ? -EIO : 0;
         if (!err && t->room != NULL) {
             /* A newline may take two bytes */
             chunk = MIN(chunk, t->room(t) / 2);
@@ -654,8 +667,8 @@ int tty_control(struct tty *t, unsigned long request, unsigned long arg, int mas
         if (p->pid != p->sid || p->ctty != NULL)
             return -EPERM;
         if (t->sid != 0) {
-            /* Stealing it from another session needs arg 1 (everybody is root) */
-            if (arg != 1)
+            /* Stealing it from another session needs arg 1 and the superuser */
+            if (arg != 1 || !is_root())
                 return -EPERM;
             clear_ctty(t, t->sid);
         }
@@ -669,9 +682,25 @@ int tty_control(struct tty *t, unsigned long request, unsigned long arg, int mas
         else
             p->ctty = NULL;
         return 0;
+    case TIOCVHANGUP: {
+        uint32_t flags;
+
+        if (!is_root())
+            return -EPERM;
+        flags = irq_save();
+        t->generation++;
+        flush_input(t);
+        wake_readers(t);
+        tty_wake_room(t);
+        irq_restore(flags);
+        return 0;
+    }
     case KDSETKEYMAP:
         if (t != &tty_console)
             return -ENOTTY;
+        /* Whoever sits at the console */
+        if (!is_root() && p->ctty != t)
+            return -EPERM;
         if (strncpy_from_user(name, (const char *) arg, sizeof(name)) < 0)
             return -EFAULT;
         return keyboard_set_layout(name) ? -EINVAL : 0;
@@ -696,7 +725,7 @@ int tty_control(struct tty *t, unsigned long request, unsigned long arg, int mas
 
 static int tty_ioctl(struct file *f, unsigned long request, unsigned long arg)
 {
-    return tty_control(f->priv, request, arg, 0);
+    return is_hung(f) ? -EIO : tty_control(f->priv, request, arg, 0);
 }
 
 static int tty_poll(struct file *f, int events)
@@ -704,9 +733,9 @@ static int tty_poll(struct file *f, int events)
     struct tty *t = f->priv;
     int revents = 0;
 
-    if (t->rcount > 0 || t->hung)
+    if (t->rcount > 0 || is_hung(f))
         revents |= POLLIN;
-    if (t->hung)
+    if (is_hung(f))
         revents |= POLLHUP;
     else if (t->room == NULL || t->room(t) >= 2)
         revents |= POLLOUT;
@@ -739,6 +768,7 @@ int tty_open(struct tty *t, struct file *f)
 
     f->ops = &tty_file_ops;
     f->priv = t;
+    f->offset = t->generation;
     t->opens++;
     if (!(f->flags & O_NOCTTY) && p->pid != INIT_PID && p->pid == p->sid && p->ctty == NULL && t->sid == 0)
         set_ctty(t, p);

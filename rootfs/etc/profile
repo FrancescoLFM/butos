@@ -1,7 +1,7 @@
 # /etc/profile: read by login shells (sh -l).
 PATH=/bin:/usr/bin:/sbin:/usr/sbin
-HOME=${HOME:-/root}
-USER=${USER:-root}
+HOME=${HOME:-/}
+USER=${USER:-$(id -un)}
 LOGNAME=${LOGNAME:-$USER}
 SHELL=${SHELL:-/bin/sh}
 TERM=${TERM:-vt100}

@@ -15,6 +15,8 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
 #include <limits.h>
 #include <netinet/tcp.h>
 #include <signal.h>
@@ -577,6 +579,15 @@ int main(int argc, char **argv)
     if (bind(l, ai->ai_addr, ai->ai_addrlen) < 0 || listen(l, 32) < 0)
         err(1, "port %s", port);
     freeaddrinfo(ai);
+    /* The port was all root was needed for */
+    if (geteuid() == 0) {
+        struct passwd *pw = getpwnam("www");
+
+        if (pw == NULL)
+            errx(1, "there is no user www");
+        if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
+            err(1, "can't become www");
+    }
     if (!foreground && daemon(0, 0) < 0)
         err(1, "daemon");
     memset(&sa, 0, sizeof(sa));

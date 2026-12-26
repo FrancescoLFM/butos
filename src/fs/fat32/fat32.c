@@ -115,12 +115,65 @@ static uint32_t file_ino(struct fat_node *n)
     return FAT_FILE_INO | (n->ent_lba * (BLK_SECTOR / FAT_SLOT_SIZE) + n->ent_off / FAT_SLOT_SIZE);
 }
 
-static mode_t node_mode(struct fat_node *n)
-{
-    if (n->attr & FAT_ATTR_DIR)
-        return S_IFDIR | 0755;
+/* ---- owner and permission bits ---- */
 
-    return S_IFREG | ((n->attr & FAT_ATTR_RO) ? 0555 : 0755);
+static int has_meta(uint8_t tenth)
+{
+    return (tenth & FAT_META_MASK) == FAT_META;
+}
+
+static void meta_get(const struct fat_node *n, struct vattr *va)
+{
+    mode_t ro = (n->attr & (FAT_ATTR_RO | FAT_ATTR_DIR)) == FAT_ATTR_RO ? 0222 : 0;
+
+    if (has_meta(n->ctime_tenth)) {
+        uint32_t low = n->ctime | ((uint32_t) n->cdate << 16);
+
+        va->mode = low & 07777;
+        va->uid = (low >> 12) & 0xFFF;
+        va->gid = (low >> 24) | ((uint32_t) (n->ctime_tenth & ~FAT_META_MASK) << 8);
+        /* Made read-only by another system */
+        if (va->mode & S_IWUSR)
+            va->mode &= ~ro;
+    } else {
+        va->mode = 0755 & ~ro;
+        va->uid = va->gid = 0;
+    }
+    if (va->uid == FAT_ID_NOBODY)
+        va->uid = ID_NOBODY;
+    if (va->gid == FAT_ID_NOBODY)
+        va->gid = ID_NOBODY;
+}
+
+static int id_fits(uid_t id)
+{
+    return id <= FAT_ID_MAX || id == ID_NOBODY;
+}
+
+/* -EOVERFLOW if the owner can't be written on the disk */
+static int meta_set(const struct vattr *va, struct fat_dirent *de)
+{
+    uint32_t uid = va->uid == ID_NOBODY ? FAT_ID_NOBODY : va->uid;
+    uint32_t gid = va->gid == ID_NOBODY ? FAT_ID_NOBODY : va->gid;
+    uint32_t low = (va->mode & 07777) | (uid << 12) | (gid << 24);
+
+    if (!id_fits(va->uid) || !id_fits(va->gid))
+        return -EOVERFLOW;
+    de->ctime_tenth = (uint8_t) (FAT_META | (gid >> 8));
+    de->ctime = (uint16_t) (low & 0xFFFF);
+    de->cdate = (uint16_t) (low >> 16);
+
+    return 0;
+}
+
+static void vnode_update(struct vnode *vp)
+{
+    struct vattr va;
+
+    meta_get(vp->priv, &va);
+    vp->mode = (vp->mode & S_IFMT) | va.mode;
+    vp->uid = va.uid;
+    vp->gid = va.gid;
 }
 
 /* Sets the location of the short entry of n (slot of dir) */
@@ -203,11 +256,43 @@ static int fat_sync_fs(struct fat_fs *fs)
     return bcache_sync(fs->bc);
 }
 
-/* Vnode of a directory known by its first cluster (no entry location) */
-static int dir_vnode(struct fat_fs *fs, uint32_t cluster, struct vnode **out)
+static void node_from_found(struct fat_fs *fs, struct fat_node *n, struct fat_node *dir, struct fat_found *e)
+{
+    node_from_entry(n, &e->de);
+    node_set_loc(fs, n, dir, e->slot, e->nslots);
+}
+
+/* Finds the entry of a directory in its parent, where its owner and mode are */
+static int dir_locate(struct fat_fs *fs, struct fat_node *n)
+{
+    struct fat_found *e = kalloc(sizeof(*e));
+    struct fat_node parent;
+    struct fat_dirent de;
+    uint32_t cluster;
+    int err;
+
+    if (e == NULL)
+        return -ENOMEM;
+    err = fat_slot_read(fs, n, 1, &de);
+    if (!err) {
+        cluster = fat_entry_cluster(&de);
+        fat_dir_node_init(&parent, cluster ? cluster : fs->root_cluster);
+        err = fat_dir_find_cluster(fs, &parent, n->first, e);
+    }
+    if (!err)
+        node_from_found(fs, n, &parent, e);
+    kfree(e);
+
+    return err == -ENOENT ? -EIO : err;
+}
+
+/* Vnode of a directory known by its first cluster; e is its entry in dir, NULL to look for it */
+static int dir_vnode(struct fat_fs *fs, uint32_t cluster, struct fat_node *dir, struct fat_found *e,
+                     struct vnode **out)
 {
     struct fat_node *n;
     struct vnode *vp;
+    int err = 0;
 
     if (cluster == 0 || cluster == fs->root_cluster) {
         *out = vnode_get(fs->mnt->root);
@@ -219,11 +304,16 @@ static int dir_vnode(struct fat_fs *fs, uint32_t cluster, struct vnode **out)
         if (n == NULL)
             return -ENOMEM;
         fat_dir_node_init(n, cluster);
-        vp = vnode_new(fs->mnt, cluster, S_IFDIR | 0755, &fat_vnode_ops, n);
+        if (e != NULL)
+            node_from_found(fs, n, dir, e);
+        else
+            err = dir_locate(fs, n);
+        vp = err ? NULL : vnode_new(fs->mnt, cluster, S_IFDIR, &fat_vnode_ops, n);
         if (vp == NULL) {
             kfree(n);
-            return -ENOMEM;
+            return err ? err : -ENOMEM;
         }
+        vnode_update(vp);
     }
     *out = vp;
 
@@ -238,18 +328,8 @@ static int entry_vnode(struct fat_fs *fs, struct fat_node *dir, struct fat_found
     uint32_t cluster = fat_entry_cluster(&e->de);
     int err;
 
-    if (e->de.attr & FAT_ATTR_DIR) {
-        err = dir_vnode(fs, cluster, &vp);
-        if (err)
-            return err;
-        n = vp->priv;
-        if (!n->has_loc && vp != fs->mnt->root) {
-            node_from_entry(n, &e->de);
-            node_set_loc(fs, n, dir, e->slot, e->nslots);
-        }
-        *out = vp;
-        return 0;
-    }
+    if (e->de.attr & FAT_ATTR_DIR)
+        return dir_vnode(fs, cluster, dir, e, out);
 
     n = kcalloc(1, sizeof(*n));
     if (n == NULL)
@@ -266,11 +346,12 @@ static int entry_vnode(struct fat_fs *fs, struct fat_node *dir, struct fat_found
         *out = vp;
         return 0;
     }
-    vp = vnode_new(fs->mnt, file_ino(n), node_mode(n), &fat_vnode_ops, n);
+    vp = vnode_new(fs->mnt, file_ino(n), S_IFREG, &fat_vnode_ops, n);
     if (vp == NULL) {
         kfree(n);
         return -ENOMEM;
     }
+    vnode_update(vp);
     *out = vp;
 
     return 0;
@@ -291,11 +372,11 @@ static int fat_lookup(struct vnode *dvp, const char *name, struct vnode **out)
         struct fat_dirent de;
 
         if (dn->first == fs->root_cluster)
-            return dir_vnode(fs, 0, out);
+            return dir_vnode(fs, 0, NULL, NULL, out);
         err = fat_slot_read(fs, dn, 1, &de);
         if (err)
             return err == -ENOENT ? -EIO : err;
-        return dir_vnode(fs, fat_entry_cluster(&de), out);
+        return dir_vnode(fs, fat_entry_cluster(&de), NULL, NULL, out);
     }
     e = kalloc(sizeof(*e));
     if (e == NULL)
@@ -348,10 +429,14 @@ static int fat_create(struct vnode *dvp, const char *name, mode_t mode, struct v
 {
     struct fat_fs *fs = vfs_fs(dvp);
     struct fat_dirent de;
+    struct vattr va;
     int err;
 
-    new_entry(&de, FAT_ATTR_ARCHIVE | ((mode & S_IWUSR) ? 0 : FAT_ATTR_RO), 0);
-    err = add_and_get(fs, dvp, name, &de, out);
+    vfs_new_attr(dvp, S_IFREG | mode, &va);
+    new_entry(&de, FAT_ATTR_ARCHIVE | ((va.mode & S_IWUSR) ? 0 : FAT_ATTR_RO), 0);
+    err = meta_set(&va, &de);
+    if (!err)
+        err = add_and_get(fs, dvp, name, &de, out);
     if (!err)
         ((struct fat_node *) (*out)->priv)->written = 1;
 
@@ -363,10 +448,15 @@ static int fat_mkdir(struct vnode *dvp, const char *name, mode_t mode)
     struct fat_fs *fs = vfs_fs(dvp);
     struct fat_node *dn = dvp->priv, tmp;
     struct fat_dirent de, dot;
+    struct vattr va;
     uint32_t cluster;
     int err;
 
-    (void) mode;
+    new_entry(&de, FAT_ATTR_DIR, 0);
+    vfs_new_attr(dvp, S_IFDIR | mode, &va);
+    err = meta_set(&va, &de);
+    if (err)
+        return err;
     err = fat_alloc(fs, 0, 1, &cluster);
     if (err)
         return err;
@@ -383,7 +473,8 @@ static int fat_mkdir(struct vnode *dvp, const char *name, mode_t mode)
     }
     if (!err)
         err = fat_slot_write(fs, &tmp, 1, &dot);
-    new_entry(&de, FAT_ATTR_DIR, cluster);
+    de.cluster_hi = (uint16_t) (cluster >> 16);
+    de.cluster_lo = (uint16_t) (cluster & 0xFFFF);
     if (!err)
         err = add_and_get(fs, dvp, name, &de, NULL);
     if (err)
@@ -710,7 +801,6 @@ static int fat_getattr(struct vnode *vp, struct stat *st)
     struct fat_node *n = vp->priv;
     uint32_t clusters;
 
-    st->st_mode = node_mode(n);
     st->st_nlink = (n->attr & FAT_ATTR_DIR) ? 2 : 1;
     st->st_blksize = 4096;
     if (n->attr & FAT_ATTR_DIR) {
@@ -731,7 +821,7 @@ static int fat_getattr(struct vnode *vp, struct stat *st)
     st->st_blocks = (long) (clusters * fs->spc);
     st->st_mtime = (__b_time_t) fat_unix_time(n->mdate, n->mtime);
     st->st_atime = (__b_time_t) fat_unix_time(n->adate, 0);
-    st->st_ctime = (__b_time_t) fat_unix_time(n->cdate, n->ctime);
+    st->st_ctime = has_meta(n->ctime_tenth) ? st->st_mtime : (__b_time_t) fat_unix_time(n->cdate, n->ctime);
     if (st->st_mtime == 0)
         st->st_mtime = st->st_ctime;
     if (st->st_atime == 0)
@@ -746,14 +836,32 @@ static int fat_setattr(struct vnode *vp, const struct vattr *va)
     struct fat_node *n = vp->priv;
     uint16_t date, time;
 
-    if (va->mask & VA_MODE) {
+    if (va->mask & (VA_MODE | VA_OWNER)) {
+        struct vattr now = { .mode = (va->mask & VA_MODE) ? va->mode : vp->mode & 07777,
+                             .uid = (va->mask & VA_OWNER) ? va->uid : vp->uid,
+                             .gid = (va->mask & VA_OWNER) ? va->gid : vp->gid };
+        struct fat_dirent de;
+        int err;
+
+        if (!n->has_loc && !vp->unlinked) {
+            /* The root directory has nowhere to keep them */
+            if (now.mode != (vp->mode & 07777) || now.uid != vp->uid || now.gid != vp->gid)
+                return -EPERM;
+            return 0;
+        }
+        err = meta_set(&now, &de);
+        if (err)
+            return err;
+        n->ctime_tenth = de.ctime_tenth;
+        n->ctime = de.ctime;
+        n->cdate = de.cdate;
         if (!(n->attr & FAT_ATTR_DIR)) {
-            if (va->mode & S_IWUSR)
+            if (now.mode & S_IWUSR)
                 n->attr &= (uint8_t) ~FAT_ATTR_RO;
             else
                 n->attr |= FAT_ATTR_RO;
         }
-        vp->mode = node_mode(n);
+        vnode_update(vp);
     }
     if (va->mask & VA_ATIME) {
         fat_time_of(va->atime, &date, &time);

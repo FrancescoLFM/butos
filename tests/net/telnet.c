@@ -11,8 +11,11 @@ static size_t len;
 
 static void cleanup(void)
 {
-    if (getpid() == test_pid && server > 0)
-        kill(server, SIGKILL);
+    if (getpid() == test_pid) {
+        if (server > 0)
+            kill(server, SIGKILL);
+        (void) !system("userdel -r teluser 2>/dev/null");
+    }
 }
 
 static int dial(void)
@@ -57,6 +60,15 @@ static void expect(int fd, const char *what, size_t n)
 #define EXPECT(fd, s)   expect(fd, s, sizeof(s) - 1)
 #define SAY(fd, s)      write_all(fd, s, sizeof(s) - 1)
 
+static void log_in(int fd)
+{
+    EXPECT(fd, " login: ");
+    SAY(fd, "teluser\r");
+    EXPECT(fd, "Password: ");
+    SAY(fd, "Tel-pw-1\r");
+    EXPECT(fd, "$ ");
+}
+
 static void test_session(void)
 {
     int fd = dial(), n;
@@ -78,9 +90,9 @@ static void test_session(void)
     EXPECT(fd, "\377\374\005");         /* nor has STATUS */
     SAY(fd, "\377\372\030\000XTERM\377\360");
     EXPECT(fd, "(pts/");
-    EXPECT(fd, "# ");
+    log_in(fd);
     SAY(fd, "echo $TERM $(stty size) $HOME $PWD\r\n");
-    EXPECT(fd, "xterm 30 100 /root /root\r\n");
+    EXPECT(fd, "xterm 30 100 /home/teluser /home/teluser\r\n");
     SAY(fd, "\377\372\037\000\120\000\031\377\360stty size\r\000");
     EXPECT(fd, "\r\n25 80\r\n");
 
@@ -143,7 +155,7 @@ static void test_hangup(void)
 
     len = 0;
     SAY(fd, "\377\374\030");            /* no terminal type */
-    EXPECT(fd, "# ");
+    log_in(fd);
     SAY(fd, "echo $TERM; trap 'echo hup > /tmp/telnet.hup; exit' HUP; echo se''t\r");
     EXPECT(fd, "vt100\r\n");
     EXPECT(fd, "set\r\n");
@@ -159,8 +171,11 @@ static void test_plain(void)
 {
     int fd[5];
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 5; i++)
         fd[i] = dial();
+    for (int i = 0; i < 5; i++) {
+        len = 0;
+        log_in(fd[i]);
         SAY(fd[i], "echo $((6*7))\n");
     }
     for (int i = 0; i < 5; i++) {
@@ -173,9 +188,25 @@ static void test_plain(void)
     }
 }
 
+/* Root doesn't get in from the network, not even without a password */
+static void test_root(void)
+{
+    int fd = dial();
+
+    len = 0;
+    EXPECT(fd, " login: ");
+    SAY(fd, "root\r");
+    EXPECT(fd, "Password: ");
+    SAY(fd, "\r");
+    EXPECT(fd, "Login incorrect");
+    close(fd);
+    CHECK_EQ(system("grep 'FAILED login of root on pts/' /var/log/auth.log | grep -q 'from 127.0.0.1'"), 0);
+}
+
 int main(void)
 {
     test_pid = getpid();
+    CHECK_EQ(system("userdel -r teluser 2>/dev/null; useradd -m teluser && echo teluser:Tel-pw-1 | chpasswd"), 0);
     atexit(cleanup);
     unlink("/tmp/telnet.hup");
     server = fork();
@@ -187,5 +218,6 @@ int main(void)
     test_session();
     test_hangup();
     test_plain();
+    test_root();
     return 0;
 }

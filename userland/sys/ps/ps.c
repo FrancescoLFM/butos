@@ -4,11 +4,12 @@
  *   ps [-AefjlN] [-o format] [-p pidlist] [-t ttylist]   (POSIX)
  *   ps aux / ps ax / ps j                                 (BSD style)
  *
- * Reads /proc/<pid>/stat (Linux format), /proc/<pid>/cmdline and, when stat
- * is missing, /proc/<pid>/status.
+ * Reads /proc/<pid>/stat (Linux format), /proc/<pid>/cmdline and the user
+ * (when stat is missing, everything) in /proc/<pid>/status.
  */
 #include <ctype.h>
 #include <dirent.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 
 struct proc {
     int pid, ppid, pgid, sid, tpgid;
+    unsigned uid;               /* effective */
     unsigned tty;
     char state;
     char comm[64];
@@ -227,6 +229,36 @@ static int read_status(const char *dir, struct proc *p)
     return 0;
 }
 
+static void read_owner(const char *dir, struct proc *p)
+{
+    char path[64], val[64], *text;
+    unsigned real, eff;
+
+    snprintf(path, sizeof(path), "/proc/%s/status", dir);
+    text = read_file(path, NULL);
+    p->uid = 0;
+    if (text != NULL && proc_key(text, "Uid", val, sizeof(val)) == 0 && sscanf(val, "%u %u", &real, &eff) == 2)
+        p->uid = eff;
+    free(text);
+}
+
+static void user_name(unsigned uid, char *buf, size_t n)
+{
+    static unsigned last = (unsigned) -1;
+    static char name[33];
+
+    if (uid != last) {
+        struct passwd *pw = getpwuid(uid);
+
+        last = uid;
+        if (pw != NULL)
+            snprintf(name, sizeof(name), "%s", pw->pw_name);
+        else
+            snprintf(name, sizeof(name), "%u", uid);
+    }
+    snprintf(buf, n, "%s", name);
+}
+
 static void read_cmdline(const char *dir, struct proc *p)
 {
     char path[64];
@@ -302,8 +334,8 @@ static void cell(const struct column *c, const struct proc *p, char *buf, size_t
     case C_ETIME: fmt_etime(elapsed, buf, n); break;
     case C_CMD: snprintf(buf, n, "%s", p->comm); break;
     case C_ARGS: snprintf(buf, n, "%s", p->args ? p->args : p->comm); break;
-    case C_UID: snprintf(buf, n, "0"); break;
-    case C_USER: snprintf(buf, n, "root"); break;
+    case C_UID: snprintf(buf, n, "%u", p->uid); break;
+    case C_USER: user_name(p->uid, buf, n); break;
     case C_STIME: {
         time_t t = boot_time + (time_t) (p->start / HZ);
         struct tm tm;
@@ -518,6 +550,7 @@ int main(int argc, char **argv)
             sel = !sel;
         if (!sel)
             continue;
+        read_owner(de->d_name, &p);
         read_cmdline(de->d_name, &p);
         if (nprocs == cap) {
             cap = cap ? cap * 2 : 32;

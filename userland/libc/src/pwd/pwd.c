@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
+#include <unistd.h>
+#include "../internal/userdb.h"
 
 /* ---- passwd ---- */
 
@@ -14,36 +17,21 @@ static int pw_builtin_done;
 static struct passwd pw_ent;
 static char pw_line[512];
 
-static char *field(char **s)
-{
-    char *start = *s, *end = strchr(start, ':');
-    if (end) {
-        *end = 0;
-        *s = end + 1;
-    } else
-        *s = start + strlen(start);
-    return start;
-}
-
 static int parse_pw(char *line, struct passwd *pw)
 {
-    char *s = line, *nl = strchr(line, '\n');
+    char *f[7];
+    unsigned uid, gid;
 
-    if (nl)
-        *nl = 0;
-    if (!*line || *line == '#')
+    if (*line == '#' || __userdb_split(line, f, 7) < 7 || !*f[0] || !__userdb_id(f[2], &uid) ||
+        !__userdb_id(f[3], &gid))
         return 0;
-    pw->pw_name = field(&s);
-    pw->pw_passwd = field(&s);
-    pw->pw_uid = (uid_t) strtoul(field(&s), NULL, 10);
-    pw->pw_gid = (gid_t) strtoul(field(&s), NULL, 10);
-    pw->pw_gecos = field(&s);
-    pw->pw_dir = field(&s);
-    pw->pw_shell = field(&s);
-    if (!*pw->pw_dir)
-        pw->pw_dir = "/";
-    if (!*pw->pw_shell)
-        pw->pw_shell = "/bin/sh";
+    pw->pw_name = f[0];
+    pw->pw_passwd = f[1];
+    pw->pw_uid = uid;
+    pw->pw_gid = gid;
+    pw->pw_gecos = f[4];
+    pw->pw_dir = *f[5] ? f[5] : "/";
+    pw->pw_shell = *f[6] ? f[6] : "/bin/sh";
     return 1;
 }
 
@@ -86,7 +74,7 @@ struct passwd *getpwent(void)
     }
     if (!pw_file)
         return NULL;
-    while (fgets(pw_line, sizeof pw_line, pw_file))
+    while (__userdb_line(pw_file, pw_line, sizeof pw_line))
         if (parse_pw(pw_line, &pw_ent))
             return &pw_ent;
     return NULL;
@@ -103,7 +91,7 @@ static int pw_lookup(const char *name, uid_t uid, struct passwd *pw, char *buf, 
 
     *res = NULL;
     if (f) {
-        while (fgets(line, sizeof line, f)) {
+        while (__userdb_line(f, line, sizeof line)) {
             if (!parse_pw(line, &tmp))
                 continue;
             if (name ? !strcmp(tmp.pw_name, name) : tmp.pw_uid == uid) {
@@ -172,7 +160,7 @@ struct passwd *getpwuid(uid_t uid)
 
 /* ---- group ---- */
 
-#define MAXMEM 32
+#define MAXMEM 128
 
 static FILE *gr_file;
 static int gr_builtin_done;
@@ -182,17 +170,16 @@ static char *gr_mem[MAXMEM + 1];
 
 static int parse_gr(char *line, struct group *gr, char **mem)
 {
-    char *s = line, *nl = strchr(line, '\n'), *m;
-    int n = 0;
+    char *f[4], *m;
+    unsigned gid;
+    int n = 0, nf;
 
-    if (nl)
-        *nl = 0;
-    if (!*line || *line == '#')
+    if (*line == '#' || (nf = __userdb_split(line, f, 4)) < 3 || !*f[0] || !__userdb_id(f[2], &gid))
         return 0;
-    gr->gr_name = field(&s);
-    gr->gr_passwd = field(&s);
-    gr->gr_gid = (gid_t) strtoul(field(&s), NULL, 10);
-    m = field(&s);
+    gr->gr_name = f[0];
+    gr->gr_passwd = f[1];
+    gr->gr_gid = gid;
+    m = nf == 4 ? f[3] : "";
     while (*m && n < MAXMEM) {
         mem[n++] = m;
         m = strchr(m, ',');
@@ -243,7 +230,7 @@ struct group *getgrent(void)
     }
     if (!gr_file)
         return NULL;
-    while (fgets(gr_line, sizeof gr_line, gr_file))
+    while (__userdb_line(gr_file, gr_line, sizeof gr_line))
         if (parse_gr(gr_line, &gr_ent, gr_mem))
             return &gr_ent;
     return NULL;
@@ -262,7 +249,7 @@ static int gr_lookup(const char *name, gid_t gid, struct group *gr, char *buf, s
 
     *res = NULL;
     if (f) {
-        while (fgets(line, sizeof line, f)) {
+        while (__userdb_line(f, line, sizeof line)) {
             if (!parse_gr(line, &tmp, mem))
                 continue;
             if (name ? !strcmp(tmp.gr_name, name) : tmp.gr_gid == gid) {
@@ -324,7 +311,7 @@ int getgrgid_r(gid_t gid, struct group *gr, char *buf, size_t size, struct group
 struct group *getgrnam(const char *name)
 {
     static struct group gr;
-    static char *buf[256];
+    static char *buf[512];
     struct group *res;
     int e = getgrnam_r(name, &gr, (char *) buf, sizeof buf, &res);
     if (e)
@@ -335,7 +322,7 @@ struct group *getgrnam(const char *name)
 struct group *getgrgid(gid_t gid)
 {
     static struct group gr;
-    static char *buf[256];
+    static char *buf[512];
     struct group *res;
     int e = getgrgid_r(gid, &gr, (char *) buf, sizeof buf, &res);
     if (e)
@@ -370,7 +357,10 @@ int getgrouplist(const char *user, gid_t gid, gid_t *groups, int *ngroups)
 
 int initgroups(const char *user, gid_t gid)
 {
-    (void) user;
-    (void) gid;
-    return 0;
+    gid_t groups[NGROUPS_MAX];
+    int n = NGROUPS_MAX;
+
+    if (getgrouplist(user, gid, groups, &n) < 0)
+        n = NGROUPS_MAX;
+    return setgroups((size_t) n, groups);
 }
