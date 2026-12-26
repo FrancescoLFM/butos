@@ -16,7 +16,7 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
   - devfs: `/dev/null`, `zero`, `random`, `console`, `tty`, `ttyS0`, `hda`...
   - procfs: `/proc/<pid>`, `meminfo`, `mounts`...
 - **Terminal**: termios ttys on the VGA console and COM1. They have a line discipline, Ctrl+C/Ctrl+Z, and a VT100/ANSI emulator on the VGA text screen.
-- **Network**: TCP/IP over an Intel 8254x (e1000) card: ARP, IPv4, ICMP, UDP, TCP, configured by DHCP; BSD sockets, `AF_UNIX` included. DNS resolver in the libc. Tools: `ifconfig route ping dhcpc host nc wget httpd`.
+- **Network**: TCP/IP over an Intel 8254x (e1000) card: ARP, IPv4, ICMP, UDP, TCP, configured by DHCP; BSD sockets, `AF_UNIX` included. DNS resolver in the libc. Tools: `ifconfig route ping dhcpc host nc wget httpd`; `wget` also speaks HTTPS (TLS 1.2/1.3, `doc/tls.md`).
 - **libc** (`userland/libc/`): C99 plus a large POSIX subset, written from scratch. It covers stdio, printf/scanf with correctly rounded floats, malloc, signals, setjmp, time, termios, dirent, regex, glob, getopt and an x87 libm. See `doc/libc.md`.
 - **Userland** (`userland/`):
   - `/bin/sh`: a POSIX shell with job control and line editing (`doc/shell.md`).
@@ -70,6 +70,7 @@ butos/
 ├── include/uapi/butos/ ABI headers shared by kernel and libc
 ├── userland/           libc, init, sh, coreutils, text, sys, net, devel (make, tcc...), texted
 ├── ports/tinycc/       vendored TinyCC with the butos patches
+├── ports/mbedtls/      vendored Mbed TLS, linked into wget
 ├── rootfs/             files copied as-is onto the partition (/etc...)
 ├── tests/              test suites run by `make test`
 ├── scripts/            test runner, compile_commands.json, keyboard layouts, gdb

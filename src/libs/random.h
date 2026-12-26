@@ -3,10 +3,19 @@
 
 #include <include/def.h>
 
-/* xorshift64* generator behind /dev/random, reseeded with the time stamp
-   counter: unpredictable enough for ports and sequence numbers, not for keys */
+/*
+ * Random numbers fit for keys: ChaCha20 seeded from a pool, a BLAKE2s hash of
+ * everything unpredictable that is seen: RDRAND if the CPU has it, the jitter
+ * of the time stamp counter (measured at boot) and the time of every interrupt.
+ */
+
+/* Fills the pool; called once at boot, before anything asks for numbers */
+void random_init(void);
+void random_bytes(void *buf, size_t n);
 uint32_t random_next(void);
-/* Mixes v into the state */
-void random_mix(uint64_t v);
+/* Adds data to the pool: it can't make the numbers more predictable */
+void random_mix(const void *data, size_t n);
+/* Adds the time of an interrupt; cheap */
+void random_event(uint32_t what);
 
 #endif

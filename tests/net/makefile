@@ -2,6 +2,7 @@
 # characters), linked against the butos libc; net.h holds the helpers they share.
 ROOT ?= $(abspath ../..)
 include $(ROOT)/userland/mk/libc.mk
+include $(ROOT)/ports/mbedtls/mbedtls.mk
 
 DEST    = $(ROOT)/build/tests/net
 TESTS   = $(patsubst %.c,%,$(wildcard *.c))
@@ -16,6 +17,16 @@ all: $(TESTS)
 
 %: %.o $(LIBC_B)/libc.a $(LDSCRIPT)
 	$(call BUTOS_LINK,$<,$@)
+
+# The TLS server of the HTTPS test
+https.o: CFLAGS += $(MBEDTLS_CFLAGS)
+https: LDLIBS = $(MBEDTLS_LIB)
+https: $(MBEDTLS_LIB)
+
+$(MBEDTLS_LIB): FORCE
+	$(MAKE) -C $(MBEDTLS_DIR) ROOT=$(ROOT)
+.PHONY: FORCE
+FORCE:
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

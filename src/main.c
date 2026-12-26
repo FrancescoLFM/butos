@@ -18,6 +18,7 @@
 #include <drivers/serial.h>
 #include <drivers/rtc.h>
 #include <libs/print.h>
+#include <libs/random.h>
 
 #define INIT_PATH   "/sbin/init"
 
@@ -46,6 +47,7 @@ void kmain(void)
 
     pit_init();
     time_init(rtc_read_time());
+    random_init();
     keyboard_start();
     serial_enable_input();
     net_init();

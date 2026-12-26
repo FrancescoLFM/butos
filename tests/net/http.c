@@ -148,7 +148,7 @@ static void test_wget(void)
     CHECK_EQ(sh("wget -q 'http://localhost:8088/a b/100%25.txt' && test -f 100%.txt"), 0);
     CHECK_EQ(sh("wget -q http://localhost:8088/none 2> /dev/null"), 8);
     CHECK_EQ(sh("wget -q http://localhost:8089/ 2> /dev/null"), 4);
-    CHECK_EQ(sh("wget -q https://localhost/ 2> /dev/null"), 1);
+    CHECK_EQ(sh("wget -q ftp://localhost/ 2> /dev/null"), 1);
 
     /* Several at once */
     for (int i = 0; i < 10; i++) {

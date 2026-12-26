@@ -1,0 +1,8 @@
+Mbed TLS 4.1.2 (LTS branch 4.1, 2026-11-16), with its copy of TF-PSA-Crypto,
+vendored from the release archive
+https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-4.1.2
+mbedtls-4.1.2.tar.bz2, sha256
+392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126
+Only library/, include/ and the matching parts of tf-psa-crypto/ are kept
+(no everest and p256-m drivers, programs, tests, scripts).
+License: Apache-2.0 or GPL-2.0-or-later (see src/LICENSE).

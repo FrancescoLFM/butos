@@ -4,6 +4,7 @@
 #include <arch/panic.h>
 #include <arch/uaccess.h>
 #include <include/asm.h>
+#include <libs/random.h>
 #include <mm/vmm.h>
 #include <proc/proc.h>
 #include <proc/signal.h>
@@ -151,6 +152,7 @@ static void irq_dispatch(struct trapframe *tf)
     if (irq >= 8)
         end_of_interrupt(PIC2);
     end_of_interrupt(PIC1);
+    random_event((uint32_t) irq);
     if (irq_handlers[irq] != NULL)
         irq_handlers[irq](tf);
 }

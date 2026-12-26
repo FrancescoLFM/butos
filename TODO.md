@@ -3,7 +3,7 @@
 - ELF, timer (PIT, RTC), processi in ring 3, scheduler preemptive, fork/exec/wait, segnali, job control
 - libc propria (C99 + POSIX), shell POSIX, coreutils, strumenti di testo e di sistema, make, editor
 - compilatore C nativo (TinyCC) che compila anche se stesso
-- rete: socket `AF_UNIX` e `AF_INET`, driver e1000, ARP, IPv4, ICMP, UDP, TCP, client DHCP, resolver DNS, `ifconfig`, `route`, `ping`, `host`, `nc`, `wget`, `httpd`
+- rete: socket `AF_UNIX` e `AF_INET`, driver e1000, ARP, IPv4, ICMP, UDP, TCP, client DHCP, resolver DNS, `ifconfig`, `route`, `ping`, `host`, `nc`, `wget` (anche HTTPS, con Mbed TLS), `httpd`
 - test automatici headless (`make test`)
 
 # Prossimi passi
@@ -18,7 +18,7 @@
 
 ## Userland
 - `awk` completo (se non presente), `vi`, `less`, `tar`, `gzip`, `patch`
-- server telnet (serve il pty), TLS per `wget`, CGI in `httpd`
+- server telnet (serve il pty), TLS in `httpd`, controllo delle revoche in `wget`, CGI in `httpd`
 - fusi orari e locale nella libc, `SA_SIGINFO`, `sigaltstack`
 - shell: espansione della history (`!!`, `fc`), array
 

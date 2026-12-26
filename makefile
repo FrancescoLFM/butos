@@ -27,7 +27,8 @@ FWD     =
 comma   := ,
 space   := $(subst ,, )
 VMNET   = -netdev user,id=n0$(subst $(space),,$(foreach f,$(FWD),$(comma)hostfwd=$(f))) -device e1000,netdev=n0
-VMARGS	= -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET)
+# RDRAND, off in the default CPU, feeds the random numbers of the guest
+VMARGS	= -cpu qemu64,+rdrand -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET)
 
 DBG    ?= gdb
 DBGSYM  = src/butos

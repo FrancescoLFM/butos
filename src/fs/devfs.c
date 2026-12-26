@@ -99,25 +99,16 @@ static ssize_t full_write(struct file *f, const void *buf, size_t n, off_t *pos)
 
 static ssize_t random_read(struct file *f, void *buf, size_t n, off_t *pos)
 {
-    uint8_t *out = buf;
-
     (void) f; (void) pos;
-    for (size_t i = 0; i < n; i += 4) {
-        uint32_t r = random_next();
-
-        memcpy(out + i, &r, MIN((size_t) 4, n - i));
-    }
+    random_bytes(buf, n);
 
     return (ssize_t) n;
 }
 
 static ssize_t random_write(struct file *f, const void *buf, size_t n, off_t *pos)
 {
-    const uint8_t *in = buf;
-
     (void) f; (void) pos;
-    for (size_t i = 0; i < n; i++)
-        random_mix(in[i] | ((uint64_t) i << 8));
+    random_mix(buf, n);
 
     return (ssize_t) n;
 }
@@ -325,10 +316,8 @@ static int devfs_mount(struct mount *m, const char *source, const void *data)
 {
     (void) source;
     (void) data;
-    if (nnodes == 0) {
+    if (nnodes == 0)
         build_nodes();
-        random_mix(time_now());
-    }
     mount_time = time_now();
     m->root = vnode_new(m, ROOT_INO, S_IFDIR | 0755, &devfs_vnode_ops, NULL);
 

@@ -1,19 +1,25 @@
 /*
- * wget - fetch files with HTTP
+ * wget - fetch files with HTTP and HTTPS
  *
- *   wget [-qS] [-O file] [-T seconds] url ...
+ *   wget [-qS] [-O file] [-T seconds] [--ca-certificate=file]
+ *        [--no-check-certificate] url ...
  *
  *   -O  write everything to this file (- is the standard output)
  *   -S  show the headers of the answers
  *   -T  limit for connecting and for waiting for data (default 60)
+ *   --ca-certificate        authorities to trust (default /etc/ssl/cert.pem)
+ *   --no-check-certificate  accept any certificate: whoever is in between can
+ *                           read and change everything
  *
- * Only http://: there is no TLS. Exit status as GNU wget: 1 generic, 3 file,
- * 4 network, 7 protocol, 8 error reported by the server.
+ * Exit status as GNU wget: 1 generic, 3 file, 4 network, 5 TLS, 7 protocol,
+ * 8 error reported by the server.
  */
 #include <ctype.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <signal.h>
 #include <time.h>
+#include "conn.h"
 #include "netutil.h"
 
 #define URL_SIZE        2048
@@ -21,9 +27,10 @@
 #define HEADERS_MAX     200
 #define REDIRECTS_MAX   10
 
-enum { E_GENERIC = 1, E_FILE = 3, E_NETWORK = 4, E_PROTOCOL = 7, E_SERVER = 8 };
+enum { E_GENERIC = 1, E_FILE = 3, E_NETWORK = 4, E_TLS = 5, E_PROTOCOL = 7, E_SERVER = 8 };
 
 struct url {
+    int https;
     char host[256];
     char port[8];
     char path[URL_SIZE];        /* with the query, escaped */
@@ -67,18 +74,49 @@ static int put_path(char *out, const char *s, size_t n)
     return 0;
 }
 
-/* Parses "[http://]host[:port][/path]": NULL or what is wrong */
+/* Resolves the "." and ".." components of a path, as RFC 3986 5.2.4: servers refuse them */
+static void remove_dots(char *path)
+{
+    char *in = path, *out = path, *end = path + strcspn(path, "?");
+
+    while (in < end) {
+        size_t n = 1 + strcspn(in + 1, "/?");       /* the slash and the component */
+
+        if (n == 2 && in[1] == '.') {
+            if (in + n == end)
+                *out++ = '/';
+        } else if (n == 3 && in[1] == '.' && in[2] == '.') {
+            while (out > path && *--out != '/')
+                ;
+            if (in + n == end)
+                *out++ = '/';
+        } else {
+            memmove(out, in, n);
+            out += n;
+        }
+        in += n;
+    }
+    memmove(out, end, strlen(end) + 1);
+}
+
+static const char *default_port(const struct url *u)
+{
+    return u->https ? "443" : "80";
+}
+
+/* Parses "[http[s]://]host[:port][/path]": NULL or what is wrong */
 static const char *parse_url(const char *s, struct url *u)
 {
     const char *sep = strstr(s, "://"), *end, *colon;
     size_t n;
 
     if (sep != NULL && strcspn(s, "/?#") >= (size_t) (sep - s)) {
-        if (sep - s == 5 && strncasecmp(s, "https", 5) == 0)
-            return "https is not supported";
-        if (sep - s != 4 || strncasecmp(s, "http", 4) != 0)
-            return "only http is supported";
+        u->https = sep - s == 5 && strncasecmp(s, "https", 5) == 0;
+        if (!u->https && (sep - s != 4 || strncasecmp(s, "http", 4) != 0))
+            return "only http and https are supported";
         s = sep + 3;
+    } else {
+        u->https = 0;
     }
     end = s + strcspn(s, "/?#");
     if (memchr(s, '@', (size_t) (end - s)) != NULL)
@@ -91,7 +129,7 @@ static const char *parse_url(const char *s, struct url *u)
     u->host[n] = '\0';
     if (strspn(u->host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != n)
         return "invalid host";
-    strcpy(u->port, "80");
+    strcpy(u->port, default_port(u));
     if (colon != NULL && colon + 1 < end) {
         n = (size_t) (end - colon - 1);
         if (n > 5 || strspn(colon + 1, "0123456789") < n)
@@ -100,7 +138,10 @@ static const char *parse_url(const char *s, struct url *u)
         u->port[n] = '\0';
     }
     strcpy(u->path, *end == '/' ? "" : "/");
-    return put_path(u->path, end, strlen(end)) < 0 ? "URL too long" : NULL;
+    if (put_path(u->path, end, strlen(end)) < 0)
+        return "URL too long";
+    remove_dots(u->path);
+    return NULL;
 }
 
 /* Where a redirection from u leads: absolute, or relative to the current page */
@@ -112,7 +153,7 @@ static const char *follow(const char *to, struct url *u)
     if (to[scheme] == ':')
         return strncmp(to + scheme, "://", 3) == 0 ? parse_url(to, u) : "invalid redirection";
     if (strncmp(to, "//", 2) == 0) {
-        if (snprintf(text, sizeof(text), "http:%s", to) >= (int) sizeof(text))
+        if (snprintf(text, sizeof(text), "http%s:%s", u->https ? "s" : "", to) >= (int) sizeof(text))
             return "URL too long";
         return parse_url(text, u);
     }
@@ -124,7 +165,10 @@ static const char *follow(const char *to, struct url *u)
         if (*to != '?' && *to != '\0')
             slash[1] = '\0';
     }
-    return put_path(u->path, to, strlen(to)) < 0 ? "URL too long" : NULL;
+    if (put_path(u->path, to, strlen(to)) < 0)
+        return "URL too long";
+    remove_dots(u->path);
+    return NULL;
 }
 
 /* Name for the file of a URL: its last component, in the current directory and never over
@@ -158,22 +202,6 @@ static void pick_name(const struct url *u, char *name, size_t size)
         sprintf(name + len, ".%d", i);
 }
 
-/* A line without its end: -1 at the end of the data, or if it's too long */
-static int get_line(FILE *in, char *line)
-{
-    size_t n;
-
-    if (fgets(line, LINE_SIZE, in) == NULL)
-        return -1;
-    n = strlen(line);
-    if (n == 0 || line[n - 1] != '\n')
-        return -1;
-    line[--n] = '\0';
-    if (n > 0 && line[n - 1] == '\r')
-        line[n - 1] = '\0';
-    return 0;
-}
-
 struct response {
     int status;
     char reason[64];
@@ -182,7 +210,7 @@ struct response {
     int chunked;
 };
 
-static int read_headers(FILE *in, struct response *r)
+static int read_headers(struct conn *in, struct response *r)
 {
     static char line[LINE_SIZE];
     char *value, *end;
@@ -191,7 +219,7 @@ static int read_headers(FILE *in, struct response *r)
     do {                        /* 1xx answers come before the real one */
         memset(r, 0, sizeof(*r));
         r->length = -1;
-        if (get_line(in, line) < 0 || strncmp(line, "HTTP/1.", 7) != 0 || line[7] == '\0' || line[8] != ' ' ||
+        if (conn_line(in, line, sizeof(line)) < 0 || strncmp(line, "HTTP/1.", 7) != 0 || line[7] == '\0' || line[8] != ' ' ||
             !isdigit((unsigned char) line[9]))
             return -1;
         r->status = (int) strtol(line + 9, &end, 10);
@@ -200,7 +228,7 @@ static int read_headers(FILE *in, struct response *r)
         if (show_headers)
             fprintf(stderr, "  %s\n", clean(line));
         for (;;) {
-            if (get_line(in, line) < 0 || ++n > HEADERS_MAX)
+            if (conn_line(in, line, sizeof(line)) < 0 || ++n > HEADERS_MAX)
                 return -1;
             if (*line == '\0')
                 break;
@@ -252,13 +280,13 @@ static void show_progress(struct progress *p, int final)
 }
 
 /* Copies n bytes (-1: up to the end): 0 or an exit status */
-static int copy(FILE *in, FILE *out, long long n, struct progress *p)
+static int copy(struct conn *in, FILE *out, long long n, struct progress *p)
 {
     static char buf[32768];
 
     while (n != 0) {
         size_t want = n < 0 || n > (long long) sizeof(buf) ? sizeof(buf) : (size_t) n;
-        size_t got = fread(buf, 1, want, in);
+        size_t got = conn_read(in, buf, want);
 
         if (got > 0 && fwrite(buf, 1, got, out) != got) {
             warn("%s", p->name);
@@ -269,17 +297,16 @@ static int copy(FILE *in, FILE *out, long long n, struct progress *p)
             n -= (long long) got;
         show_progress(p, 0);
         if (got < want) {
-            if (n < 0 && !ferror(in))
+            if (n < 0 && in->error == NULL)
                 return 0;
-            warnx("%s: %s", p->name, ferror(in) ? strerror(errno == EAGAIN ? ETIMEDOUT : errno) :
-                                                  "the connection was closed before the end");
+            warnx("%s: %s", p->name, in->error != NULL ? in->error : "the connection was closed before the end");
             return E_NETWORK;
         }
     }
     return 0;
 }
 
-static int copy_chunked(FILE *in, FILE *out, struct progress *p)
+static int copy_chunked(struct conn *in, FILE *out, struct progress *p)
 {
     static char line[LINE_SIZE];
     int status;
@@ -289,7 +316,7 @@ static int copy_chunked(FILE *in, FILE *out, struct progress *p)
         char *end;
 
         errno = 0;
-        if (get_line(in, line) < 0 || !isxdigit((unsigned char) *line))
+        if (conn_line(in, line, sizeof(line)) < 0 || !isxdigit((unsigned char) *line))
             break;
         n = strtoull(line, &end, 16);
         if (errno || n > 0x7FFFFFFFFFFFFFFFull || (*end != '\0' && *end != ';' && *end != ' '))
@@ -299,11 +326,22 @@ static int copy_chunked(FILE *in, FILE *out, struct progress *p)
         status = copy(in, out, (long long) n, p);
         if (status)
             return status;
-        if (get_line(in, line) < 0 || *line != '\0')
+        if (conn_line(in, line, sizeof(line)) < 0 || *line != '\0')
             break;
     }
-    warnx("%s: malformed or incomplete data", p->name);
+    warnx("%s: %s", p->name, in->error != NULL ? in->error : "malformed or incomplete data");
     return E_NETWORK;
+}
+
+static int send_request(struct conn *c, const struct url *u)
+{
+    static char text[URL_SIZE + 512];
+    int other_port = strcmp(u->port, default_port(u)) != 0;
+    int n = snprintf(text, sizeof(text), "GET %s HTTP/1.1\r\nHost: %s%s%s\r\nUser-Agent: Wget (butos)\r\n"
+                     "Accept: */*\r\nConnection: close\r\n\r\n", u->path, u->host, other_port ? ":" : "",
+                     other_port ? u->port : "");
+
+    return conn_write(c, text, (size_t) n);
 }
 
 /* One URL into out, or into a new file if it's NULL: 0 or an exit status */
@@ -314,7 +352,8 @@ static int fetch(const char *text, FILE *out, const char *out_name)
     struct progress p;
     const char *why = parse_url(text, &u);
     char name[256];
-    FILE *in, *f;
+    static struct conn conn, *in = &conn;
+    FILE *f;
     int fd, status;
 
     if (why != NULL) {
@@ -323,40 +362,34 @@ static int fetch(const char *text, FILE *out, const char *out_name)
     }
     first = u;
     for (int hops = 0;; hops++) {
-        int other_port = strcmp(u.port, "80") != 0;
-
-        fd = net_connect(u.host, u.port, SOCK_STREAM, secs, &why);
-        if (fd < 0) {
+        status = conn_open(in, u.host, u.port, u.https, secs, &why);
+        if (status != CONN_OK) {
             warnx("%s port %s: %s", u.host, u.port, why);
-            return E_NETWORK;
+            return status == CONN_TLS ? E_TLS : E_NETWORK;
         }
-        dprintf(fd, "GET %s HTTP/1.1\r\nHost: %s%s%s\r\nUser-Agent: Wget (butos)\r\nAccept: */*\r\n"
-                    "Connection: close\r\n\r\n", u.path, u.host, other_port ? ":" : "", other_port ? u.port : "");
-        in = fdopen(fd, "r");
-        if (in == NULL)
-            err(E_GENERIC, NULL);
-        errno = 0;
+        /* A server that refuses the request may answer before reading it all */
+        send_request(in, &u);
+        in->error = NULL;
         if (read_headers(in, &r) < 0) {
-            warnx("%s: %s", u.host, ferror(in) && errno ? strerror(errno == EAGAIN ? ETIMEDOUT : errno) :
-                                                          "invalid answer");
-            status = ferror(in) ? E_NETWORK : E_PROTOCOL;
-            fclose(in);
+            warnx("%s: %s", u.host, in->error != NULL ? in->error : "invalid answer");
+            status = in->error != NULL ? E_NETWORK : E_PROTOCOL;
+            conn_close(in);
             return status;
         }
         if (r.status < 300 || r.status > 308 || r.status == 304 || r.location[0] == '\0')
             break;
-        fclose(in);
+        conn_close(in);
         why = hops >= REDIRECTS_MAX ? "too many redirections" : follow(r.location, &u);
         if (why != NULL) {
             warnx("%s: %s", clean(r.location), why);
             return E_PROTOCOL;
         }
         if (!quiet)
-            fprintf(stderr, "redirected to http://%s:%s%s\n", u.host, u.port, u.path);
+            fprintf(stderr, "redirected to http%s://%s:%s%s\n", u.https ? "s" : "", u.host, u.port, u.path);
     }
     if (r.status < 200 || r.status > 299) {
         warnx("%s: %d %s", text, r.status, r.reason);
-        fclose(in);
+        conn_close(in);
         return E_SERVER;
     }
 
@@ -368,7 +401,7 @@ static int fetch(const char *text, FILE *out, const char *out_name)
         f = fd >= 0 ? fdopen(fd, "w") : NULL;
         if (f == NULL) {
             warn("%s", name);
-            fclose(in);
+            conn_close(in);
             return E_FILE;
         }
         out_name = name;
@@ -382,7 +415,7 @@ static int fetch(const char *text, FILE *out, const char *out_name)
         warn("%s", p.name);
         status = E_FILE;
     }
-    fclose(in);
+    conn_close(in);
     if (status == 0)
         show_progress(&p, 1);
     return status;
@@ -390,16 +423,23 @@ static int fetch(const char *text, FILE *out, const char *out_name)
 
 int main(int argc, char **argv)
 {
+    static const struct option options[] = {
+        { "ca-certificate", required_argument, NULL, 'c' },
+        { "no-check-certificate", no_argument, NULL, 'n' },
+        { NULL, 0, NULL, 0 },
+    };
     const char *out_name = NULL;
     int c, status = 0;
     FILE *out = NULL;
     char *end;
 
-    while ((c = getopt(argc, argv, "qSO:T:")) != -1) {
+    while ((c = getopt_long(argc, argv, "qSO:T:", options, NULL)) != -1) {
         switch (c) {
         case 'q': quiet = 1; break;
         case 'S': show_headers = 1; break;
         case 'O': out_name = optarg; break;
+        case 'c': ca_file = optarg; break;
+        case 'n': check_certificate = 0; break;
         case 'T':
             secs = (int) strtol(optarg, &end, 10);
             if (*optarg != '\0' && *end == '\0' && secs >= 0 && secs <= 86400)
@@ -424,6 +464,7 @@ int main(int argc, char **argv)
     }
     return status;
 usage:
-    fprintf(stderr, "Usage: wget [-qS] [-O file] [-T seconds] url ...\n");
+    fprintf(stderr, "Usage: wget [-qS] [-O file] [-T seconds] [--ca-certificate=file]\n"
+                    "            [--no-check-certificate] url ...\n");
     return 2;
 }

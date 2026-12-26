@@ -23,6 +23,7 @@ userland/
   <group>/<prog>/     programs (one dir each, a 2-line makefile including prog.mk)
 rootfs/               static files copied as-is to the partition (etc/rc, etc/profile...)
 ports/tinycc/         vendored TinyCC + butos patches
+ports/mbedtls/        vendored Mbed TLS, linked into wget (doc/tls.md)
 tests/                rc.test, run.sh, kernel/, libc/, fs/, sh/, prog/, tcc/
 build/sysroot/        staging tree copied onto the FAT32 partition by `make fat`
 ```
@@ -209,8 +210,8 @@ details the contract above:
   full permission bits and timestamps, limited to half of the RAM.
 * devfs: `null zero full random urandom console tty ttyS0 hda hda<N>` and the links
   `fd stdin stdout stderr` into `/proc/self/fd`; nothing can be created, chmod/utime
-  are accepted and ignored. `random` and `urandom` are the same xorshift generator
-  reseeded from the TSC (not cryptographic). Block devices are read/write by sector
+  are accepted and ignored. `random` and `urandom` are the same ChaCha20
+  generator, fit for keys (sources in doc/tls.md). Block devices are read/write by sector
   with no cache coherence with a mounted filesystem.
 * procfs: `self`, `<pid>/{status,stat,cmdline,cwd,fd/<n>}`, `meminfo`, `uptime`,
   `loadavg` (averages always 0.00), `mounts`, `partitions`, `cpuinfo`, `version`,
@@ -237,7 +238,7 @@ details the contract above:
   to 60 s), Nagle, delayed ACKs (40 ms), zero window probes, keepalive, out of order
   queue, TIME_WAIT of 60 s. No window scaling (64 KiB in flight at most), SACK,
   timestamps, urgent data or SYN cookies. Initial sequence numbers and ports come from
-  the generator of `/dev/random`, which is not cryptographic.
+  the generator of `/dev/random`.
 * Names (libc): `/etc/hosts`, then DNS over UDP with a random port and identifier, over TCP
   for truncated answers; `search`, `ndots`, `timeout` and `attempts` of `/etc/resolv.conf`.
   A records only, no cache, no DNSSEC. `localhost` never leaves the machine.

@@ -44,7 +44,7 @@ while [ $boot -le "$BOOTS" ]; do
     printf '\033[93m[TEST] Avvio %d di %d\033[0m\n' "$boot" "$BOOTS"
     out=$ROOT/build/test.boot$boot.log
     : > "$out"
-    qemu-system-x86_64 -display none -serial "file:$out" -no-reboot \
+    qemu-system-x86_64 -cpu qemu64,+rdrand -display none -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -device piix3-ide,id=ide -drive id=disk,file="$IMG",format=raw,if=none \
         -device ide-hd,drive=disk,bus=ide.0 -m 512M \
