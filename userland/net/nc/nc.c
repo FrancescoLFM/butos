@@ -10,7 +10,9 @@
  *   -w  limit for connecting, and for a connection without traffic
  *
  * At the end of the standard input the sending side of the connection is
- * closed; the program ends when the other side closes too.
+ * closed; the program ends when the other side closes too. If the other side is
+ * the first, what is left of the standard input is sent before ending, unless
+ * it is a terminal: nobody would type the end of file.
  */
 #include <poll.h>
 #include <signal.h>
@@ -81,9 +83,9 @@ static int relay(int fd)
     in.eof = out.eof = 0;
     /* Only the socket: the flags of the terminal belong to the shell too */
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-    while (!in.eof || in.len > 0) {
+    while (!in.eof || in.len > 0 || !shut) {
         struct pollfd p[3] = {
-            { fd, (short) ((in.len == 0 ? POLLIN : 0) | (out.len > 0 ? POLLOUT : 0)), 0 },
+            { fd, (short) ((in.len == 0 && !in.eof ? POLLIN : 0) | (out.len > 0 ? POLLOUT : 0)), 0 },
             { out.len == 0 && !out.eof ? 0 : -1, POLLIN, 0 },
             { in.len > 0 ? 1 : -1, POLLOUT, 0 },
         };
@@ -96,16 +98,24 @@ static int relay(int fd)
         }
         if (r == 0)
             return udp ? 0 : 1;     /* -w */
-        if (in.len == 0 && (p[0].revents & (POLLIN | POLLHUP | POLLERR)) && fill(&in, fd) < 0) {
-            warn("receiving");
-            return 1;
+        if (in.eof && (p[0].revents & (POLLHUP | POLLERR))) {
+            /* The connection is over in both directions */
+            out.len = 0;
+            out.eof = shut = 1;
+        } else if (!in.eof && in.len == 0 && (p[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (fill(&in, fd) < 0) {
+                warn("receiving");
+                return 1;
+            }
+            if (in.eof && isatty(0))
+                out.eof = 1;
         }
         if (out.len > 0 && (p[0].revents & POLLOUT) && drain(&out, fd) < 0) {
             /* The other side doesn't listen anymore, but may have said something before */
             out.len = 0;
             out.eof = shut = 1;
         }
-        if (p[1].revents && fill(&out, 0) < 0)
+        if (p[1].revents && !out.eof && fill(&out, 0) < 0)
             out.eof = 1;
         if (p[2].revents && drain(&in, 1) < 0)
             err(1, "standard output");
