@@ -1,48 +1,65 @@
 #include <include/asm.h>
-#include <libs/print.h>
-
-#include <cpu/idt.h>
-#include <drivers/vga.h>
+#include <include/version.h>
+#include <arch/cpu.h>
+#include <arch/gdt.h>
+#include <arch/idt.h>
+#include <arch/pit.h>
+#include <arch/fpu.h>
+#include <arch/panic.h>
+#include <mm/pmm.h>
+#include <mm/vmm.h>
+#include <mm/kheap.h>
+#include <proc/proc.h>
+#include <proc/sched.h>
+#include <net/net.h>
+#include <fs/vfs.h>
+#include <drivers/console.h>
 #include <drivers/keyboard.h>
-#include <libs/alloc.h>
-#include <cpu/proc.h>
+#include <drivers/serial.h>
+#include <drivers/rtc.h>
+#include <drivers/usb/usb.h>
+#include <drivers/video/fb.h>
+#include <libs/print.h>
+#include <libs/random.h>
 
-void fs_test();
-void syscall_test();
+#define INIT_PATH   "/sbin/init"
 
-/*
-void test_ata();
-void test_string();
-void test_allocator();
-void test_scan();
-void test_ata_io();
-void test_pci();
-void test_ide_controller();
-*/
+extern char __kernel_end[];
 
-void main()
+/* Called by entry.s on the boot stack, which becomes the idle process */
+void kmain(void)
 {
-    isr_install();
-    vga_open();
-    vga_clear(BLACK);
+    uint32_t mem;
+    int err;
 
-    void *heap_start = (void *) 0xC00f0000;
-    size_t heap_size = 492032;
-    void *registry_start = (unsigned char *)heap_start + heap_size;
-    size_t registry_capacity = 100 * 8;
+    gdt_init();
+    idt_init();
+    serial_init();
+    console_init();
 
-    kalloc_start(
-        heap_start,
-        heap_size,
-        registry_start,
-        registry_capacity
-    );
+    mem = cmos_memory_size();
+    vmm_init(mem);
+    pmm_init(mem, KERNEL_PHYS_LOAD, virt_to_phys(__kernel_end));
+    kheap_init();
+    fpu_init();
+    video_init();
+    proc_init();
 
-    keyboard_start(100);
+    printk("%s %s %s (%s), %u MiB of RAM, %u MiB usable\n", BUTOS_SYSNAME, BUTOS_RELEASE,
+           BUTOS_VERSION, BUTOS_MACHINE, mem >> 20, (unsigned) (pmm_total_frames() >> 8));
 
-    syscall_test();
-    //fs_test();
-    // proot_init(shell_init);
+    pit_init();
+    time_init(rtc_read_time());
+    random_init();
+    keyboard_start();
+    serial_enable_input();
+    net_init();
+    usb_init();
+    irq_enable();
 
-    stop();
+    err = vfs_init();
+    if (err)
+        panic("can't mount the root filesystem (error %d)", -err);
+    proc_start_init(INIT_PATH);
+    sched_idle();
 }

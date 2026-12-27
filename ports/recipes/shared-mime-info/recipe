@@ -1,0 +1,22 @@
+version=1.15
+url=https://gitlab.freedesktop.org/xdg/shared-mime-info/uploads/b27eb88e4155d8fccb8bb3cd12025d5b/shared-mime-info-$version.tar.xz
+sha256=f482b027437c99e53b81037a9843fccd549243fd52145d016e9c7174a4f5db90
+# The database of file types is made here, with the program that makes it
+build() {
+    if pkg-config --exists libxml-2.0; then xml=$(pkg-config --cflags --libs libxml-2.0); else xml=-lxml2; fi
+    if [ "$(uname -s)" = Darwin ]; then xml="-I$(xcrun --show-sdk-path)/usr/include/libxml2 $xml"; fi
+    : > config.h
+    $HOSTCC -O2 -w -I. -DVERSION='"butos"' -DPACKAGE='"shared-mime-info"' -D_GNU_SOURCE \
+        -o update-mime-database update-mime-database.c $(pkg-config --cflags --libs glib-2.0) $xml
+    echo it > po/LINGUAS
+    GETTEXTDATADIRS=$PWD msgfmt --xml --template freedesktop.org.xml.in -d po -o freedesktop.org.xml
+}
+install() {
+    mkdir -p "$PKG/usr/share/mime/packages"
+    cp freedesktop.org.xml "$PKG/usr/share/mime/packages/"
+    PKGSYSTEM_ENABLE_FSYNC=0 ./update-mime-database "$PKG/usr/share/mime"
+}
+image() {
+    ship /usr/share/mime
+    rm -rf "$IMAGE/usr/share/mime/packages"
+}

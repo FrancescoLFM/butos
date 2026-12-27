@@ -1,0 +1,7 @@
+version=1.7.0
+url=https://archive.xfce.org/src/panel-plugins/xfce4-places-plugin/1.7/xfce4-places-plugin-$version.tar.bz2
+sha256=4175c614749abbb5bcf6f49c88125fb0dd36db69f4c374df23563907b16e2c3f
+deps="exo xfce4-panel libnotify"
+CFLAGS="-O2 -fgnu89-inline"
+configure="--disable-debug"
+image() { ship_all; }

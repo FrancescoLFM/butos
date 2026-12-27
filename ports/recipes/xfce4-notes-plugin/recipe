@@ -1,0 +1,7 @@
+version=1.8.1
+url=https://archive.xfce.org/src/panel-plugins/xfce4-notes-plugin/1.8/xfce4-notes-plugin-$version.tar.bz2
+sha256=07a4c3e71431c24f97d2e270452dd0fa51ff0bdb6219a13a20d0bfa8d9de54b2
+deps="xfce4-panel xfconf libunique"
+configure="--disable-debug"
+CFLAGS="-O2 -Wno-error=implicit-function-declaration"
+image() { ship_all; }

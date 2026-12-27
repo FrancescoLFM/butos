@@ -1,0 +1,8 @@
+# It reads /proc as on Linux
+version=1.0.5
+url=https://archive.xfce.org/src/panel-plugins/xfce4-cpugraph-plugin/1.0/xfce4-cpugraph-plugin-$version.tar.bz2
+sha256=85da0ec89aacfd31e0bbafcefea37cdca618d62e681c1c9da8bdd492f028f4c7
+deps="xfce4-panel"
+configure="--disable-debug"
+CFLAGS="-O2 -D__linux__"
+image() { ship_all; }

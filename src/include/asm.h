@@ -45,6 +45,17 @@ static force_inline uint32_t inl(uint16_t port)
     return ret;
 }
 
+/* Reads count words in a row */
+static force_inline void insw(uint16_t port, void *dst, uint32_t count)
+{
+    __asm__ __volatile__ (
+        "cld; rep insw"
+        : "+D" (dst), "+c" (count)
+        : "d" (port)
+        : "memory"
+    );
+}
+
 static force_inline void outb(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__ (
@@ -103,10 +114,22 @@ static force_inline void jmp(uintptr_t absolute_addr) {
     ); 
 }
 
+static force_inline void call(uintptr_t absolute_addr) { 
+    __asm__ __volatile__ (
+        "call *%0"
+        :
+        : "r"(absolute_addr)
+    ); 
+}
+
 static force_inline void set_interrupts() { __asm__ __volatile__ ("sti"); }
 
 static force_inline void clear_interrupts() { __asm__ __volatile__ ("cli"); }
 
 static force_inline void iret() { __asm__ __volatile__ ("iret"); }
+
+static force_inline void pusha() { __asm__ __volatile__ ("pusha"); }
+
+static force_inline void popa() { __asm__ __volatile__ ("popa"); }
 
 #endif

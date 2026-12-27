@@ -1,0 +1,216 @@
+--- a/hw/kdrive/fbdev/fbdev.c
++++ b/hw/kdrive/fbdev/fbdev.c
+@@ -149,6 +149,7 @@
+     Bool gray;
+     struct fb_var_screeninfo var;
+     const KdMonitorTiming *t;
++    static int bpp;
+     int k;
+ 
+     k = ioctl(priv->fd, FBIOGET_VSCREENINFO, &var);
+@@ -183,7 +184,11 @@
+     }
+ 
+     var.activate = FB_ACTIVATE_NOW;
+-    var.bits_per_pixel = screen->fb.depth;
++    /* When the server starts again the depth is the one computed below, not
++       the bits per pixel */
++    if (!bpp)
++        bpp = screen->fb.bitsPerPixel ? screen->fb.bitsPerPixel : screen->fb.depth;
++    var.bits_per_pixel = bpp;
+     var.nonstd = 0;
+     var.grayscale = 0;
+ 
+@@ -280,6 +285,9 @@
+     }
+     screen->fb.depth = depth;
+     screen->fb.bitsPerPixel = priv->var.bits_per_pixel;
++    /* fb can't draw on 24 bits per pixel: fbdevUpdate32to24 */
++    if (screen->fb.bitsPerPixel == 24)
++        screen->fb.bitsPerPixel = 32;
+ 
+     scrpriv->randr = screen->randr;
+ 
+@@ -339,11 +347,9 @@
+     KdPointerMatrix m;
+     FbdevPriv *priv = screen->card->driver;
+ 
+-    if (scrpriv->randr != RR_Rotate_0 ||
+-        priv->fix.type != FB_TYPE_PACKED_PIXELS)
+-        scrpriv->shadow = TRUE;
+-    else
+-        scrpriv->shadow = FALSE;
++    /* The memory of the card is slow to read back (scrolling, translucency):
++       draw in ordinary memory and copy what changes */
++    scrpriv->shadow = TRUE;
+ 
+     KdComputePointerMatrix(&m, scrpriv->randr, screen->width, screen->height);
+ 
+@@ -396,6 +402,34 @@
+     return TRUE;
+ }
+ 
++/* From the 32 bits per pixel of the shadow to the 24 of the card */
++static void
++fbdevUpdate32to24(ScreenPtr pScreen, shadowBufPtr pBuf)
++{
++    KdScreenPriv(pScreen);
++    FbdevPriv *priv = pScreenPriv->card->driver;
++    RegionPtr damage = shadowDamage(pBuf);
++    PixmapPtr pShadow = pBuf->pPixmap;
++    BoxPtr pbox = RegionRects(damage);
++    int nbox = RegionNumRects(damage);
++
++    if (!pScreenPriv->enabled)
++        return;
++    for (; nbox--; pbox++) {
++        int x, y;
++
++        for (y = pbox->y1; y < pbox->y2; y++) {
++            const CARD32 *src = (CARD32 *) ((char *) pShadow->devPrivate.ptr + y * pShadow->devKind) + pbox->x1;
++            CARD8 *dst = (CARD8 *) priv->fb + y * priv->fix.line_length + pbox->x1 * 3;
++
++            for (x = pbox->x1; x < pbox->x2; x++, src++, dst += 3) {
++                *(CARD16 *) dst = *src;
++                dst[2] = *src >> 16;
++            }
++        }
++    }
++}
++
+ static Bool
+ fbdevSetShadow(ScreenPtr pScreen)
+ {
+@@ -445,6 +479,8 @@
+                 update = shadowUpdateRotatePacked;
+         else
+             update = shadowUpdatePacked;
++        if (priv->var.bits_per_pixel == 24)
++            update = fbdevUpdate32to24;
+         break;
+ 
+     case FB_TYPE_PLANES:
+@@ -512,7 +548,10 @@
+     Rotation randr;
+     int n;
+ 
+-    *rotations = RR_Rotate_All | RR_Reflect_All;
++    if (((FbdevPriv *) pScreenPriv->card->driver)->var.bits_per_pixel == 24)
++        *rotations = RR_Rotate_0;
++    else
++        *rotations = RR_Rotate_All | RR_Reflect_All;
+ 
+     for (n = 0; n < pScreen->numDepths; n++)
+         if (pScreen->allowedDepths[n].numVids)
+--- a/hw/kdrive/linux/evdev.c
++++ b/hw/kdrive/linux/evdev.c
+@@ -115,20 +115,6 @@
+             }
+             break;
+         }
+-    for (i = 0; i < ke->max_abs; i++)
+-        if (ke->abs[i] != ke->prevabs[i]) {
+-            int a;
+-
+-            ErrorF("abs");
+-            for (a = 0; a <= ke->max_abs; a++) {
+-                if (ISBITSET(ke->absbits, a))
+-                    ErrorF(" %d=%d", a, ke->abs[a]);
+-                ke->prevabs[a] = ke->abs[a];
+-            }
+-            ErrorF("\n");
+-            break;
+-        }
+-
+     if (ev->code == REL_WHEEL) {
+         for (i = 0; i < abs(ev->value); i++) {
+             if (ev->value > 0)
+@@ -146,7 +132,37 @@
+             KdEnqueuePointerEvent(pi, flags, 0, 0, 0);
+         }
+     }
++
++}
++
++/* Where a tablet is, on the screen. It may have been plugged in just now: its
++   range is asked for when it's needed */
++static int
++EvdevPtrScale(Kevdev *ke, int axis, int size)
++{
++    struct input_absinfo *info = &ke->absinfo[axis];
++    long long range;
++
++    if (info->maximum <= info->minimum && ioctl(ke->fd, EVIOCGABS(axis), info) < 0)
++        return 0;
++    range = (long long) info->maximum - info->minimum + 1;
++    if (range <= 1)
++        return 0;
++    return (int) (((long long) ke->abs[axis] - info->minimum) * size / range);
++}
+ 
++static void
++EvdevPtrAbsolute(KdPointerInfo * pi)
++{
++    Kevdev *ke = pi->driverPrivate;
++    ScreenPtr screen = screenInfo.screens[0];
++
++    if (ke->abs[ABS_X] == ke->prevabs[ABS_X] && ke->abs[ABS_Y] == ke->prevabs[ABS_Y])
++        return;
++    ke->prevabs[ABS_X] = ke->abs[ABS_X];
++    ke->prevabs[ABS_Y] = ke->abs[ABS_Y];
++    KdEnqueuePointerEvent(pi, pi->buttonState, EvdevPtrScale(ke, ABS_X, screen->width),
++                          EvdevPtrScale(ke, ABS_Y, screen->height), 0);
+ }
+ 
+ static void
+@@ -169,8 +185,11 @@
+     for (i = 0; i < n; i++) {
+         switch (events[i].type) {
+         case EV_SYN:
++            EvdevPtrAbsolute(pi);
+             break;
+         case EV_KEY:
++            /* Pressed where the pointer is now */
++            EvdevPtrAbsolute(pi);
+             EvdevPtrBtn(pi, &events[i]);
+             break;
+         case EV_REL:
+@@ -179,7 +198,6 @@
+             break;
+         case EV_ABS:
+             ke->abs[events[i].code] = events[i].value;
+-            EvdevPtrMotion(pi, &events[i]);
+             break;
+         }
+     }
+--- a/hw/kdrive/src/kinput.c
++++ b/hw/kdrive/src/kinput.c
+@@ -69,8 +69,8 @@
+ /* kdKeyboards and kdPointers hold all the real devices. */
+ static KdKeyboardInfo *kdKeyboards = NULL;
+ static KdPointerInfo *kdPointers = NULL;
+-static struct KdConfigDevice *kdConfigKeyboards = NULL;
+-static struct KdConfigDevice *kdConfigPointers = NULL;
++struct KdConfigDevice *kdConfigKeyboards = NULL;
++struct KdConfigDevice *kdConfigPointers = NULL;
+ 
+ static KdKeyboardDriver *kdKeyboardDrivers = NULL;
+ static KdPointerDriver *kdPointerDrivers = NULL;
+@@ -130,7 +130,7 @@
+     int flags;
+ 
+     flags = fcntl(fd, F_GETFL);
+-    flags |= FASYNC | NOBLOCK;
++    flags |= NOBLOCK;
+     fcntl(fd, F_SETFL, flags);
+ }
+ 
+@@ -155,7 +155,7 @@
+ 
+     InputThreadUnregisterDev(fd);
+     flags = fcntl(fd, F_GETFL);
+-    flags &= ~(FASYNC | NOBLOCK);
++    flags &= ~(NOBLOCK);
+     fcntl(fd, F_SETFL, flags);
+ }
+ 

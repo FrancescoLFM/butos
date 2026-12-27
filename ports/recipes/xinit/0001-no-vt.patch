@@ -1,0 +1,13 @@
+--- a/xinit.c
++++ b/xinit.c
+@@ -500,6 +500,10 @@
+         False, AnyPropertyType, &actualtype, &actualformat,
+         &nitems, &bytes_after, &buf)) {
+         Errorx("No XFree86_VT property detected on X server, WINDOWPATH won't be set");
++        return;
++    }
++    if (nitems == 0) {      /* the server has no virtual terminals */
++        XFree(buf);
+         return;
+     }
+     if (nitems != 1) {

@@ -1,0 +1,10 @@
+version=1.12.28
+url=https://dbus.freedesktop.org/releases/dbus/dbus-$version.tar.gz
+sha256=9da1e3f2b73f75eec0a9e4509d64be43909d1f2853fe809528a0a53984d76420
+deps="expat libX11"
+configure="--disable-tests --disable-xml-docs --disable-doxygen-docs --disable-selinux --disable-apparmor --disable-systemd --disable-libaudit --with-x --with-system-pid-file=/run/dbus/pid --with-system-socket=/run/dbus/system_bus_socket --with-session-socket-dir=/tmp --with-dbus-user=root"
+image() {
+    ship /etc/dbus-1 /usr/share/dbus-1
+    for p in daemon launch monitor run-session send uuidgen update-activation-environment; do ship /usr/bin/dbus-$p; done
+    mkdir -p "$IMAGE/var/lib/dbus" "$IMAGE/usr/share/dbus-1/services"
+}

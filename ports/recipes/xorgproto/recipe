@@ -1,0 +1,3 @@
+version=2019.2
+url=https://www.x.org/releases/individual/proto/xorgproto-$version.tar.gz
+sha256=ebfcfce48b66bec25d5dff0e9510e04053ef78e51a8eabeeee4c00e399226d61

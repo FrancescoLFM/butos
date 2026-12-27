@@ -1,0 +1,22 @@
+# /etc/profile: read by login shells (sh -l).
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+HOME=${HOME:-/}
+USER=${USER:-$(id -un)}
+LOGNAME=${LOGNAME:-$USER}
+SHELL=${SHELL:-/bin/sh}
+TERM=${TERM:-vt100}
+EDITOR=${EDITOR:-texted}
+PAGER=${PAGER:-more}
+export PATH HOME USER LOGNAME SHELL TERM EDITOR PAGER
+
+if [ -z "$LANG" ] && [ -r /etc/locale.conf ]; then
+    . /etc/locale.conf
+    export LANG
+fi
+
+# Every interactive shell reads this, also the ones that aren't login shells
+ENV=/etc/shrc
+export ENV
+. /etc/shrc
+
+umask 022

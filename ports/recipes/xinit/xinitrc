@@ -1,0 +1,7 @@
+# The session of startx, for users without a ~/.xinitrc: when its last command
+# ends, the X server does too
+xsetroot -solid '#2e4a62' -cursor_name left_ptr
+xclock -geometry 120x120-8+8 &
+xeyes -geometry 120x80-8+170 &
+xterm -ls -geometry 80x24+40+40 &
+exec twm

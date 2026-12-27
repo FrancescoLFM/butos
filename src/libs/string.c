@@ -1,6 +1,6 @@
 #include <libs/string.h>
 #include <stdint.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 
 #define CAST(PTR)    ((uint8_t *)(PTR))
 
@@ -8,11 +8,30 @@
 
 void *memcpy(void *restrict dest, const void *restrict src, size_t n)
 {
-    uint8_t *dest_ = dest;
-    const uint8_t *src_ = src;
+    void *d = dest;
+    const void *s = src;
+    size_t words = n / 4;
 
-    while (n-->0)
-        *dest_++ = *src_++;
+    __asm__ __volatile__ ("rep movsl" : "+D"(d), "+S"(s), "+c"(words) : : "memory");
+    n &= 3;
+    __asm__ __volatile__ ("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
+
+    return dest;
+}
+
+void *memmove(void *dest, const void *src, size_t n)
+{
+    uint8_t *d = dest;
+    const uint8_t *s = src;
+
+    if (d == s || n == 0)
+        return dest;
+    if (d < s || d >= s + n)
+        return memcpy(dest, src, n);
+    /* Overlapping with the destination above: copy backwards */
+    d += n - 1;
+    s += n - 1;
+    __asm__ __volatile__ ("std \n rep movsb \n cld" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
 
     return dest;
 }
@@ -22,11 +41,11 @@ int memcmp(const void *s1, const void *s2, size_t n)
     const uint8_t *s1_ = s1;
     const uint8_t *s2_ = s2;
 
-    while (n-->0 && *s1_ == *s2_) {
-        s1_++;
-        s2_++;
-    }
-    return *s1_ - *s2_;
+    for (; n > 0; n--, s1_++, s2_++)
+        if (*s1_ != *s2_)
+            return *s1_ - *s2_;
+
+    return 0;
 }
 
 void *memchr(const void *s, int c, size_t n)
@@ -61,11 +80,13 @@ void *rawmemchr(const void *s, int c)
 
 void *memset(void *s, int c, size_t n)
 {
-    uint8_t *p;
+    void *d = s;
+    uint32_t v = (uint8_t) c * 0x01010101u;
+    size_t words = n / 4;
 
-    p = s;
-    while (n-->0)
-        *p++ = c;
+    __asm__ __volatile__ ("rep stosl" : "+D"(d), "+c"(words) : "a"(v) : "memory");
+    n &= 3;
+    __asm__ __volatile__ ("rep stosb" : "+D"(d), "+c"(n) : "a"(v) : "memory");
 
     return s;
 }
@@ -84,12 +105,14 @@ int strcmp(const char *s1, const char *s2)
 
 int strncmp(const char *s1, const char *s2, size_t n)
 {
-    while (n-->0 && *s1 == *s2 && *s1 && *s2) {
-        s1++;
-        s2++;
+    for (; n > 0; n--, s1++, s2++) {
+        if (*s1 != *s2)
+            return (unsigned char) *s1 - (unsigned char) *s2;
+        if (*s1 == '\0')
+            return 0;
     }
 
-    return *s1 - *s2;
+    return 0;
 }
 
 char *strchr(const char *s, int c)
@@ -288,3 +311,15 @@ char *strdup(const char *restrict s) {
 	return (copy);
 }
 
+
+char *strndup(const char *restrict s, size_t n) {
+    size_t len;
+	char *copy;
+
+	len = strnlen(s, n);
+	if (!(copy = (char *) kcalloc(len + 1, sizeof(char))))
+		return (NULL);
+	memcpy(copy, s, len);
+	copy[len] = '\0';
+	return (copy);
+}

@@ -1,7 +1,7 @@
 #include <drivers/pci.h>
 #include <include/asm.h>
 #include <libs/print.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 
 static const
 char *PCI_CLASSCODES[] = {
@@ -132,6 +132,27 @@ uint32_t pci_config_read_long(uint8_t bus, uint8_t device, uint8_t function, uin
     return data;
 }
 
+void pci_enable(uint8_t bus, uint8_t device, uint32_t bits)
+{
+    // The status bits in the high half are cleared by writing ones
+    pci_config_write_long(bus, device, 0, PCI_COMMAND, (REG1(bus, device) & 0xFFFF) | bits);
+}
+
+uint32_t pci_bar_size(uint8_t bus, uint8_t device, uint8_t offset)
+{
+    uint32_t command = REG1(bus, device) & 0xFFFF;
+    uint32_t bar = pci_config_read_long(bus, device, 0, offset), mask;
+
+    // The device must not answer at the address used to probe
+    pci_config_write_long(bus, device, 0, PCI_COMMAND, command & ~(uint32_t) (PCI_CMD_IO | PCI_CMD_MEM));
+    pci_config_write_long(bus, device, 0, offset, 0xFFFFFFFF);
+    mask = pci_config_read_long(bus, device, 0, offset) & ~0xFu;
+    pci_config_write_long(bus, device, 0, offset, bar);
+    pci_config_write_long(bus, device, 0, PCI_COMMAND, command);
+
+    return ~mask + 1;
+}
+
 const char *pci_get_class(uint8_t classcode)
 {
     if (classcode == 0xFF)
@@ -244,4 +265,59 @@ void pci_scan_devices(struct devs_list *devs, size_t devs_n)
     }
 
     return;
+}
+
+uint32_t pci_func_read(const struct pci_func *f, uint8_t offset)
+{
+    return pci_config_read_long(f->bus, f->device, f->function, offset);
+}
+
+void pci_func_write(const struct pci_func *f, uint8_t offset, uint32_t value)
+{
+    pci_config_write_long(f->bus, f->device, f->function, offset, value);
+}
+
+void pci_func_write_word(const struct pci_func *f, uint8_t offset, uint16_t value)
+{
+    pci_func_read(f, offset);
+    outw(CONFIG_DATA + (offset & 2), value);
+}
+
+#define CLASS_BRIDGE        0x06
+#define SUBCLASS_PCI        0x04
+#define BUS_NUMBERS         0x18    // of a bridge: primary, secondary
+
+static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *),
+                        void *arg)
+{
+    for (uint8_t dev = 0; dev < 32; dev++) {
+        int functions = 1;
+
+        for (uint8_t i = 0; i < functions; i++) {
+            struct pci_func f = { .bus = bus, .device = dev, .function = i };
+            uint32_t id = pci_func_read(&f, REG0_OFFSET), class;
+
+            if ((id & 0xFFFF) == 0xFFFF)
+                continue;
+            if (i == 0 && (REG3(bus, dev) & (0x80u << 16)))
+                functions = 8;
+            class = pci_func_read(&f, REG2_OFFSET);
+            f.vendor_id = (uint16_t) id;
+            f.device_id = (uint16_t) (id >> 16);
+            f.prog_if = (uint8_t) (class >> 8);
+            if ((class >> 24) == classcode && ((class >> 16) & 0xFF) == subclass)
+                fn(&f, arg);
+            if ((class >> 16) == ((CLASS_BRIDGE << 8) | SUBCLASS_PCI)) {
+                uint8_t behind = (uint8_t) (pci_func_read(&f, BUS_NUMBERS) >> 8);
+
+                if (behind > bus)
+                    find_on_bus(behind, classcode, subclass, fn, arg);
+            }
+        }
+    }
+}
+
+void pci_find_class(uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *), void *arg)
+{
+    find_on_bus(0, classcode, subclass, fn, arg);
 }

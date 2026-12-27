@@ -1,0 +1,15 @@
+# Without the two web services it can send images to, and libsoup
+version=1.8.2
+url=https://archive.xfce.org/src/apps/xfce4-screenshooter/1.8/xfce4-screenshooter-$version.tar.bz2
+sha256=9dce2ddfaa87f703e870e29bae13f3fc82a1b3f06b44f8386640e45a135f5f69
+deps="exo xfce4-panel libxml2 libXext libXfixes"
+configure="--disable-debug"
+prepare() {
+    sed -i.old 's/libsoup-2\.4/glib-2.0/g' configure
+    sed -i.old '/libsoup/d' lib/screenshooter-zimagez.h
+    for s in zimagez imgur; do
+        echo "void screenshooter_upload_to_$s (void) { }" > lib/screenshooter-$s.c
+    done
+    sed -i.old '/gtk_table_attach.*\(zimagez\|imgur\)_radio_button/d' lib/screenshooter-dialogs.c
+}
+image() { ship_all; }

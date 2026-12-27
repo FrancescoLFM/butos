@@ -1,0 +1,11 @@
+version=4.12.1
+url=https://archive.xfce.org/src/xfce/xfce4-session/4.12/xfce4-session-$version.tar.bz2
+sha256=97d7f2a2d0af7f3623b68d1f04091e02913b28f9555dab8b0d26c8a1299d08fd
+deps="libxfce4ui libwnck iceauth"
+configure="--disable-gtk-doc --disable-debug ICEAUTH=/usr/bin/iceauth"
+install() {
+    make install DESTDIR="$PKG"
+    sed -i.old 's/value="Thunar"/value="thunar"/' "$PKG"/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml
+    rm "$PKG"/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/*.old
+}
+image() { ship_all; }

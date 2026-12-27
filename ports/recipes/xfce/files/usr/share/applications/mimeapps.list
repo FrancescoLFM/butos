@@ -1,0 +1,33 @@
+# Which program opens what, unless the user chooses another one
+[Default Applications]
+inode/directory=Thunar-folder-handler.desktop
+text/html=netsurf.desktop
+application/xhtml+xml=netsurf.desktop
+x-scheme-handler/http=netsurf.desktop
+x-scheme-handler/https=netsurf.desktop
+x-scheme-handler/mailto=sylpheed.desktop
+message/rfc822=sylpheed.desktop
+text/plain=mousepad.desktop
+text/x-csrc=mousepad.desktop
+text/x-chdr=mousepad.desktop
+text/x-python=mousepad.desktop
+text/x-makefile=mousepad.desktop
+text/x-log=mousepad.desktop
+text/x-readme=mousepad.desktop
+text/css=mousepad.desktop
+application/x-shellscript=mousepad.desktop
+application/xml=mousepad.desktop
+application/json=mousepad.desktop
+image/png=ristretto.desktop
+image/gif=ristretto.desktop
+image/jpeg=ristretto.desktop
+image/bmp=ristretto.desktop
+image/x-pixmap=ristretto.desktop
+image/x-xpixmap=ristretto.desktop
+application/x-tar=xarchiver.desktop
+application/gzip=xarchiver.desktop
+application/x-compressed-tar=xarchiver.desktop
+application/x-bzip=xarchiver.desktop
+application/x-bzip-compressed-tar=xarchiver.desktop
+application/zip=xarchiver.desktop
+application/x-gzip=xarchiver.desktop

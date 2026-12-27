@@ -1,0 +1,8 @@
+# It reads /proc as on Linux
+version=1.1.0
+url=https://archive.xfce.org/src/apps/xfce4-taskmanager/1.1/xfce4-taskmanager-$version.tar.bz2
+sha256=2e1eb161f966cbfbd68bd029fb59115bc5ab0c0704cb500d20e7d73967e59ecb
+deps="libwnck libxfce4ui"
+configure="--disable-debug --enable-gtk3=no"
+prepare() { sed -i.old 's/^\(.*\)linux\*)/\1linux*|gnu*)/' configure; }
+image() { ship_all; }

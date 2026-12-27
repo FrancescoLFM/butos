@@ -1,0 +1,16 @@
+version=0.10.7
+url=https://archive.xfce.org/src/xfce/exo/0.10/exo-$version.tar.bz2
+sha256=521581481128af93e815f9690020998181f947ac9e9c2b232b1f144d76b1b35c
+deps="libxfce4ui"
+configure="--disable-gtk-doc --disable-debug"
+image() { ship_all; }
+# A test of strftime has to run, and stops configure if it can't: let it fail.
+# exo-csource runs during this build and others: one for this machine
+prepare() {
+    printf '#define %s\n' 'PACKAGE_NAME "exo"' 'PACKAGE_TARNAME "exo"' "PACKAGE_VERSION \"$version\"" 'PACKAGE_BUGREPORT ""' \
+        'HAVE_UNISTD_H 1' 'GETTEXT_PACKAGE "exo"' 'PACKAGE_LOCALE_DIR ""' > config.h
+    $HOSTCC -O2 -w -DHAVE_CONFIG_H -I. -o "$HOSTDIR/bin/exo-csource" exo-csource/main.c $(pkg-config --cflags --libs glib-2.0)
+    rm config.h
+    sed -i.old -e '/^SUBDIRS = /,/tests$/{/docs/d' -e 's/tests$//' -e '}' Makefile.in
+    sed -i.old '/^rm -f conftest.mmap/,/HAVE_STRFTIME_EXTENSION/s/^if test "$cross_compiling" = yes/if false/' configure
+}

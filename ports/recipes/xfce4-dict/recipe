@@ -1,0 +1,7 @@
+version=0.7.2
+url=https://archive.xfce.org/src/apps/xfce4-dict/0.7/xfce4-dict-$version.tar.bz2
+sha256=e5a2b3ec2a665f53534f57cfeb8b2a4ad28d56c13cf8503b4b329377683b11c7
+deps="xfce4-panel"
+configure="--disable-debug"
+prepare() { sed -i.old 's/"--atleast-version=" "x11"/--exists x11/' configure; }
+image() { ship_all; }

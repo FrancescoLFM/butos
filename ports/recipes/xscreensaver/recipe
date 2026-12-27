@@ -1,0 +1,18 @@
+version=5.45
+url=https://deb.debian.org/debian/pool/main/x/xscreensaver/xscreensaver_$version+dfsg1.orig.tar.xz
+sha256=b219209984a95cf6dae93f5a477b2072d1ff4d26bb43615b8a63999bbfbdf387
+deps="gtk2 libxml2 libXt libXmu libXScrnSaver libXrandr libXinerama"
+configure="pkg_config=$B/bin/butos-pkg-config CPP=\"$B/bin/butos-cc -E\" --x-includes=$STAGING/usr/include --x-libraries=$STAGING/usr/lib --with-gtk --without-gl --without-xft --without-pam --without-kerberos --with-shadow --without-setuid-hacks --without-setcap-hacks --without-login-manager --with-pixbuf --with-jpeg --without-motif --with-app-defaults=/usr/share/X11/app-defaults --with-hackdir=/usr/lib/xscreensaver --with-configdir=/usr/share/xscreensaver/config --without-text-file --without-proc-interrupts --without-proc-oom --with-browser=netsurf"
+# The folders of GTK are asked to pkg-config, that says where they are here.
+# The fonts are those of the X server; no window with its name at every start
+prepare() {
+    sed -i.old -e 's/( gcc -c/( $CC -c/' -e 's/`$pkg_config --variable=prefix gtk+-2.0`/\/usr/' configure
+    sed -i.old '/include <errno.h>/a\
+#include <assert.h>' utils/xshm.c
+    sed -i.old -e 's/^\(\*splash:.*\)True/\1False/' -e 's/^\(\*Dialog.headingFont:\).*/\1 9x15bold/' \
+        -e 's/^\(\*Dialog.dateFont:\).*/\1 6x10/' -e 's/^\(\*passwd.passwdFont:\).*/\1 7x13bold/' \
+        -e 's/^\(\*Dialog.*Font:\).*helvetica.*/\1 7x13bold/' driver/XScreenSaver.ad.in
+    rm -f driver/XScreenSaver_ad.h
+}
+install() { make install install_prefix="$PKG"; }
+image() { ship_all; }

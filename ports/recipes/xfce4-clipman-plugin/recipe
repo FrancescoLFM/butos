@@ -1,0 +1,6 @@
+version=1.2.6
+url=https://archive.xfce.org/src/panel-plugins/xfce4-clipman-plugin/1.2/xfce4-clipman-plugin-$version.tar.bz2
+sha256=23043f99c3e5257d1f3d68b5ee5125e3469c15620d098e22c6250386197f48a5
+deps="exo xfce4-panel libXtst"
+configure="--disable-debug"
+image() { ship_all; }

@@ -1,0 +1,15 @@
+# Puts together /usr/share/fonts/misc: short names ("fixed", "9x15") and the index
+version=1.0.5
+url=https://www.x.org/releases/individual/font/font-alias-$version.tar.xz
+sha256=9f89e217bb73e0e3636a0a493fbf8b7c995156e0c53d9a0476d201b67c2d6b6e
+deps="font-misc-misc font-cursor-misc"
+build() { :; }
+install() {
+    fonts=$PKG/usr/share/fonts/misc
+    mkdir -p "$fonts"
+    cp "$STAGING"/usr/share/fonts/misc/*.pcf.gz "$fonts/"
+    cp misc/fonts.alias "$fonts/"
+    cat "$STAGING"/usr/share/fonts/misc/fonts.d/* | sort > list
+    { wc -l < list | tr -d ' '; cat list; } > "$fonts/fonts.dir"
+}
+image() { ship /usr/share/fonts/misc; }

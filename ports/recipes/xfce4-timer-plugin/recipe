@@ -1,0 +1,8 @@
+version=1.6.0
+url=https://archive.xfce.org/src/panel-plugins/xfce4-timer-plugin/1.6/xfce4-timer-plugin-$version.tar.bz2
+sha256=39d7d21f099bc4219f6a6156142f0bbb8374986ee1970a9c0c8dc138b87f867c
+deps="xfce4-panel"
+configure="--disable-debug"
+prepare() { sed -i.old 's/^#include <gtk.gtk.h>/&\
+#include <glib\/gprintf.h>/' src/xfcetimer.c; }
+image() { ship_all; }

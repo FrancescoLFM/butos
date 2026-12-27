@@ -1,0 +1,52 @@
+diff -ru a/xfce4-session/xfsm-shutdown-fallback.c b/xfce4-session/xfsm-shutdown-fallback.c
+--- a/xfce4-session/xfsm-shutdown-fallback.c	2026-12-26 21:37:24
++++ b/xfce4-session/xfsm-shutdown-fallback.c	2026-12-26 21:37:24
+@@ -198,6 +198,11 @@
+       }
+ #endif /* HAVE_POLKIT */
+ 
++  /* Without polkit: who can shut down from a terminal */
++#ifndef HAVE_POLKIT
++  auth_result = geteuid () == 0;
++#endif
++
+   return auth_result;
+ }
+ 
+@@ -246,7 +251,7 @@
+ 
+   if (type == XFSM_SHUTDOWN_SHUTDOWN)
+     action = "shutdown";
+-  if (type == XFSM_SHUTDOWN_RESTART)
++  else if (type == XFSM_SHUTDOWN_RESTART)
+     action = "restart";
+   else if (type == XFSM_SHUTDOWN_SUSPEND)
+     {
+@@ -265,7 +270,13 @@
+   else
+       return FALSE;
+ 
++#ifdef HAVE_POLKIT
+   command = g_strdup_printf ("pkexec " XFSM_SHUTDOWN_HELPER_CMD " --%s", action);
++#else
++  if (type != XFSM_SHUTDOWN_SHUTDOWN && type != XFSM_SHUTDOWN_RESTART)
++    return FALSE;
++  command = g_strdup_printf ("/sbin/shutdown %s now", type == XFSM_SHUTDOWN_RESTART ? "-r" : "-h");
++#endif
+   ret = g_spawn_command_line_sync (command, NULL, NULL, &exit_status, error);
+ 
+   g_free (command);
+diff -ru a/xfsm-shutdown-helper/main.c b/xfsm-shutdown-helper/main.c
+--- a/xfsm-shutdown-helper/main.c	2026-12-26 21:37:24
++++ b/xfsm-shutdown-helper/main.c	2026-12-26 21:37:24
+@@ -87,6 +87,10 @@
+ #define UP_BACKEND_SUSPEND_COMMAND "/usr/sbin/pm-suspend"
+ #define UP_BACKEND_HIBERNATE_COMMAND "/usr/sbin/pm-hibernate"
+ #endif
++#if !defined(UP_BACKEND_SUSPEND_COMMAND) && !defined(BACKEND_TYPE_OPENBSD)
++#define UP_BACKEND_SUSPEND_COMMAND "false"
++#define UP_BACKEND_HIBERNATE_COMMAND "false"
++#endif
+ #ifdef BACKEND_TYPE_OPENBSD
+ #define UP_BACKEND_SUSPEND_COMMAND	"/usr/sbin/zzz"
+ #define UP_BACKEND_HIBERNATE_COMMAND "/usr/sbin/ZZZ"

@@ -1,0 +1,6 @@
+version=0.2.4
+url=https://archive.xfce.org/src/apps/xfce4-notifyd/0.2/xfce4-notifyd-$version.tar.bz2
+sha256=8c7ed62f9496816d1391281f77d1b32216f9bf6fd22fbe4f6f3f4e07a6bbced0
+deps="libnotify libxfce4ui dbus-glib"
+configure="--disable-debug"
+image() { ship_all; }

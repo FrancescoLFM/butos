@@ -1,0 +1,6 @@
+version=3.7.0
+url=https://sylpheed.sraoss.jp/sylpheed/v3.7/sylpheed-$version.tar.xz
+sha256=0d6bc5eb46f5d0a463757c62bc80b00d219b294b3c3662840e4540f6db2e3e49
+deps="gtk2 openssl"
+configure="--enable-ssl --disable-gpgme --disable-ldap --disable-gtkspell --disable-oniguruma --disable-compface --with-iconv"
+image() { ship_all; }

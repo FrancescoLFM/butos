@@ -1,0 +1,6 @@
+version=4.12.4
+url=https://archive.xfce.org/src/xfce/xfce4-settings/4.12/xfce4-settings-$version.tar.bz2
+sha256=e2a04cad48bf9e951409d0c841829fa3b4ce632cd799082ef82d0506618b6f9b
+deps="exo garcon libxkbfile"
+configure="--disable-gtk-doc --disable-debug"
+image() { ship_all; }

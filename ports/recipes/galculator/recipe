@@ -1,0 +1,6 @@
+version=1.3.4
+url=https://downloads.sourceforge.net/project/galculator/galculator/$version/galculator-$version.tar.bz2
+sha256=9d6c6f13d9249719d1af71f45f97f64d70aefb959d3bfe2cd375e076d4c5943d
+deps="libglade intltool"
+CFLAGS="-O2 -fcommon"
+image() { ship_all; }

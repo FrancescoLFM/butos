@@ -1,0 +1,29 @@
+# A web browser: HTML 5 and CSS, a little JavaScript. Its libraries are part of the program
+version=3.11
+url=https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-$version.tar.gz
+sha256=4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b
+deps="gtk2 curl openssl libjpeg libpng bison"
+# Make variables for all its parts
+ns() {
+    make "$@" HOST=butos BUILD=$(cc -dumpmachine) CC="$B/bin/butos-cc" AR=${CROSS}ar BUILD_CC="$HOSTCC" \
+        NSSHARED="$PWD/buildsystem" PKGCONFIG="$B/bin/butos-pkg-config" PKG_CONFIG="$B/bin/butos-pkg-config" \
+        WARNFLAGS=-w PREFIX=/usr LIBEXT=.so
+}
+prepare() { sed -i.old 's/echo -n/printf "%s"/' netsurf/Makefile; }
+build() {
+    (export CFLAGS=-O2
+    for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif librosprite libnsutils \
+            libutf8proc libnspsl libsvgtiny; do
+        ns -C $l install DESTDIR="$STAGING"
+    done)
+    make -C nsgenbind install HOST=$(cc -dumpmachine) CC="$HOSTCC" WARNFLAGS=-w NSSHARED="$PWD/buildsystem" PREFIX="$HOSTDIR" DESTDIR=
+    CFLAGS="-O2 -Wno-incompatible-pointer-types" ns -C netsurf TARGET=gtk2 -j"$JOBS"
+}
+install() {
+    ns -C netsurf install TARGET=gtk2 DESTDIR="$PKG"
+    ln -s netsurf-gtk2 "$PKG/usr/bin/netsurf"
+    mkdir -p "$PKG/usr/share/applications" "$PKG/usr/share/pixmaps"
+    cp "$RECIPES/netsurf/netsurf.desktop" "$PKG/usr/share/applications/"
+    cp netsurf/frontends/gtk/res/netsurf.xpm "$PKG/usr/share/pixmaps/"
+}
+image() { ship_all; }

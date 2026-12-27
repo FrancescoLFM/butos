@@ -1,0 +1,43 @@
+#!/bin/sh
+# Cross compiler driver for butos user programs: compiles and links against
+# the butos libc (userland/libc/build) with the user.ld linker script.
+#
+#   scripts/butos-gcc -o hello hello.c
+#   scripts/butos-gcc -c foo.c            (compile only)
+#
+# CROSS selects the toolchain prefix (default: i686-elf- on macOS, none on Linux).
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+if [ -z "${CROSS+set}" ]; then
+    if [ "$(uname -s)" = Darwin ]; then CROSS=i686-elf-; else CROSS=; fi
+fi
+CC=${CROSS}gcc
+LIBC=$ROOT/userland/libc
+B=$LIBC/build
+
+if [ ! -f "$B/libc.a" ]; then
+    echo "butos-gcc: $B/libc.a mancante, eseguire: make -C userland/libc" >&2
+    exit 1
+fi
+
+GCCINC=$($CC -m32 -print-file-name=include)
+LIBGCC=$($CC -m32 -print-libgcc-file-name)
+
+link=1
+for a in "$@"; do
+    case $a in
+        -c|-S|-E|-M|-MM) link=0 ;;
+    esac
+done
+
+set -- -m32 -march=i686 -nostdinc -isystem "$LIBC/include" -isystem "$ROOT/include/uapi" \
+    -isystem "$GCCINC" -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables "$@"
+
+if [ $link = 0 ]; then
+    exec $CC "$@"
+fi
+
+exec $CC -nostdlib -static -no-pie -Wl,--build-id=none -Wl,-z,noexecstack \
+    -L "$B" -T "$ROOT/userland/mk/user.ld" "$B/crt1.o" "$B/crti.o" "$@" \
+    "$B/libc.a" "$B/libm.a" "$LIBGCC" "$B/libc.a" "$B/crtn.o"

@@ -1,0 +1,8 @@
+# It reads /proc as on Linux
+version=1.1.2
+url=https://archive.xfce.org/src/panel-plugins/xfce4-systemload-plugin/1.1/xfce4-systemload-plugin-$version.tar.bz2
+sha256=b469b6b3a08ec29b9061151950d876d36bf25a3106ec77256923fdd6b5d18a7c
+deps="xfce4-panel"
+configure="--disable-debug"
+CFLAGS="-O2 -D__linux__"
+image() { ship_all; }

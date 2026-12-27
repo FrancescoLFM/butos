@@ -1,0 +1,72 @@
+/* Colors of the mascot: its coat, the cream of its belly, the red scarf */
+:root {
+  --vp-c-brand-1: #8f4a1e;
+  --vp-c-brand-2: #a85a28;
+  --vp-c-brand-3: #b8662f;
+  --vp-c-brand-soft: rgba(191, 126, 75, 0.16);
+  --vp-button-brand-bg: #c62a2f;
+  --vp-button-brand-hover-bg: #a81f25;
+  --vp-button-brand-active-bg: #8f181d;
+  --vp-home-hero-name-color: var(--vp-c-brand-1);
+  --vp-home-hero-image-background-image: radial-gradient(circle, #f5d9ac 30%, rgba(245, 217, 172, 0) 70%);
+  --book-user: rgba(232, 170, 90, 0.24);
+  --book-kernel: rgba(198, 42, 47, 0.12);
+  --book-hardware: var(--vp-c-default-soft);
+}
+
+.dark {
+  --vp-c-brand-1: #f0b880;
+  --vp-c-brand-2: #d99a5f;
+  --vp-c-brand-3: #bf7e4b;
+  --vp-c-brand-soft: rgba(240, 184, 128, 0.16);
+  /* Lighter behind the mascot, or its black outline would be lost */
+  --vp-home-hero-image-background-image: radial-gradient(circle, rgba(245, 217, 172, 0.55) 25%, rgba(245, 217, 172, 0) 70%);
+  --book-user: rgba(240, 184, 128, 0.17);
+  --book-kernel: rgba(235, 80, 80, 0.18);
+}
+
+/* The mascot is taller than wide: on a narrow screen the title comes right below */
+.VPHero .image-src { max-height: 200px; width: auto; }
+@media (min-width: 640px) { .VPHero .image-src { max-height: 270px; } }
+@media (min-width: 960px) { .VPHero .image-src { max-height: 100%; } }
+
+/* An excerpt of a source file: its path, linked, on top of the code */
+.vp-doc .excerpt { margin: 16px 0; }
+.vp-doc .excerpt > p {
+  margin: 0;
+  padding: 6px 0;
+  font-family: var(--vp-font-family-mono);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.vp-doc .excerpt > div[class*='language-'] { margin-top: 0; }
+.vp-doc code.source { overflow-wrap: anywhere; }
+.vp-doc code.source > a { color: inherit; text-decoration: none; font-weight: inherit; }
+.vp-doc code.source > a:hover { text-decoration: underline; }
+
+figure.shot, figure.diagram { margin: 28px 0; }
+figure.shot img { width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--vp-c-divider); }
+figure figcaption { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--vp-c-text-2); }
+
+.diagram small { display: block; font-size: 13px; line-height: 19px; color: var(--vp-c-text-2); }
+.diagram b { font-weight: 600; font-size: 15px; line-height: 22px; }
+
+.flow .row { border-radius: 8px; padding: 12px; background: var(--book-hardware); }
+.flow .row.user, .map .range.user { background: var(--book-user); }
+.flow .row.kernel, .map .range.kernel { background: var(--book-kernel); }
+.flow .side { display: block; margin-bottom: 8px; font-size: 13px; line-height: 18px; color: var(--vp-c-text-2); }
+.flow .boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.flow .box { padding: 8px 12px; border-radius: 5px; background: var(--vp-c-bg); }
+.flow .arrow { display: flex; justify-content: center; align-items: center; gap: 8px; min-height: 32px; line-height: 20px; color: var(--vp-c-text-2); }
+
+.map { border-radius: 8px; overflow: hidden; }
+.map .range { display: flex; gap: 16px; align-items: center; min-height: calc(var(--size) * 44px); padding: 8px 14px; background: var(--book-hardware); }
+.map .range + .range { border-top: 2px solid var(--vp-c-bg); }
+.map .range > code { flex: 0 0 112px; padding: 0; background: none; font-size: 13px; color: var(--vp-c-text-1); }
+
+.diagram svg { width: 100%; max-width: 640px; height: auto; margin: 0 auto; display: block; fill: var(--vp-c-text-1); font-size: 15px; }
+.diagram svg .state { fill: var(--book-kernel); stroke: var(--vp-c-text-3); }
+.diagram svg .edge { fill: none; stroke: var(--vp-c-text-2); stroke-width: 1.5; }
+.diagram svg marker path { fill: var(--vp-c-text-2); }
+.diagram svg .label { font-size: 13px; fill: var(--vp-c-text-2); }

@@ -1,0 +1,6 @@
+version=4.12.1
+url=https://archive.xfce.org/src/xfce/libxfce4ui/4.12/libxfce4ui-$version.tar.bz2
+sha256=3d619811bfbe7478bb984c16543d980cadd08586365a7bc25e59e3ca6384ff43
+deps="xfconf gtk2 startup-notification libSM"
+configure="--disable-gtk-doc --disable-debug --disable-gladeui --disable-gtk3"
+image() { ship_all; }

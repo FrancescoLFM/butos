@@ -1,0 +1,10 @@
+version=1.0.2
+url=https://archive.xfce.org/src/panel-plugins/xfce4-fsguard-plugin/1.0/xfce4-fsguard-plugin-$version.tar.bz2
+sha256=a2c8d59386ae3d23cf6bdd06a1cdd7a1b9473cf6f38ae106600b194c601040ae
+deps="xfce4-panel"
+configure="--disable-debug"
+prepare() { sed -i.old 's/statfs/statvfs/g; s/f_bsize/f_frsize/' panel-plugin/fsguard.c
+    sed -i.old '1i\
+#include <sys\/statvfs.h>
+' panel-plugin/fsguard.c; }
+image() { ship_all; }

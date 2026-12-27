@@ -1,0 +1,6 @@
+version=4.12.5
+url=https://archive.xfce.org/src/xfce/xfdesktop/4.12/xfdesktop-$version.tar.bz2
+sha256=3f2426ac28b94cfe5d6fd187c59b4e78f40e66c2842318e158ecd82abe2e7c0a
+deps="thunar garcon libwnck"
+configure="--disable-gtk-doc --disable-debug"
+image() { ship_all; }

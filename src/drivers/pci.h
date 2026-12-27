@@ -19,6 +19,12 @@
 #define INTLINE_OFFSET          0x0
 #define INTPIN_OFFSET           0x1
 
+/* Command register, the low half of REG1 */
+#define PCI_COMMAND             0x04
+#define PCI_CMD_IO              0x0001
+#define PCI_CMD_MEM             0x0002
+#define PCI_CMD_MASTER          0x0004
+
 #define REG0_OFFSET             0x0
 #define REG1_OFFSET             0x4
 #define REG2_OFFSET             0x8
@@ -82,9 +88,28 @@ struct devs_list
 
 // See https://wiki.osdev.org/PCI for more details
 
+/* A function of a device, on any bus. (The rest of this file only knows function 0) */
+struct pci_func
+{
+    uint8_t bus, device, function;
+    uint8_t prog_if;
+    uint16_t vendor_id, device_id;
+};
+
+/* Calls fn for every function of that class and subclass, bridges crossed */
+void pci_find_class(uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *), void *arg);
+uint32_t pci_func_read(const struct pci_func *f, uint8_t offset);
+void pci_func_write(const struct pci_func *f, uint8_t offset, uint32_t value);
+/* 16 bits, for registers whose neighbours must not be written */
+void pci_func_write_word(const struct pci_func *f, uint8_t offset, uint16_t value);
+
 void pci_config_write_long(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset, uint32_t value);
 uint8_t pci_read_device_status(uint8_t bus, uint8_t device);
 uint32_t pci_config_read_long(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset);
+// Sets bits (PCI_CMD_*) of the command register
+void pci_enable(uint8_t bus, uint8_t device, uint32_t bits);
+// Bytes decoded by a memory BAR (BARn_OFFSET), 0 if it doesn't exist
+uint32_t pci_bar_size(uint8_t bus, uint8_t device, uint8_t offset);
 const char *pci_get_class(uint8_t classcode);
 // Returns class if subclass is generic
 const char *pci_get_subclass(uint8_t classcode, uint8_t subclasscode);

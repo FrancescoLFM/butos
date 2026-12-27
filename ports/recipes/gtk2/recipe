@@ -1,0 +1,23 @@
+version=2.24.33
+url=https://download.gnome.org/sources/gtk+/2.24/gtk+-$version.tar.xz
+sha256=ac2ac757f5942d318a311a54b0c80b5ef295f299c2a73c632f6bfb1ff49cc6da
+deps="pango atk gdk-pixbuf libXi libXrandr libXcursor libXinerama libXcomposite libXdamage libXfixes"
+configure="--disable-introspection --disable-glibtest --disable-cups --disable-papi --disable-gtk-doc-html
+    GTK_UPDATE_ICON_CACHE=$HOSTDIR/bin/gtk-update-icon-cache GDK_PIXBUF_CSOURCE=$HOSTDIR/bin/gdk-pixbuf-csource"
+# gtk-update-icon-cache runs during this build and those of icon themes: one for this machine.
+# The rest are demos, tests and documentation
+prepare() {
+    (
+        export PKG_CONFIG_PATH="$HOSTDIR/lib/pkgconfig"
+        cd gtk
+        printf '#define GETTEXT_PACKAGE "gtk20"\n#define GTK_LOCALEDIR "/usr/share/locale"\n#define HAVE_UNISTD_H 1\n#define HAVE_FTW_H 1\n' > config.h
+        $HOSTCC -O2 -w -I. -o "$HOSTDIR/bin/gtk-update-icon-cache" updateiconcache.c \
+            $(pkg-config --static --cflags --libs gdk-pixbuf-2.0 gio-2.0)
+        rm config.h
+    )
+    sed -i.old -e 's/^SRC_SUBDIRS = .*/SRC_SUBDIRS = gdk gtk modules/' -e 's/^SUBDIRS = .*/SUBDIRS = po po-properties $(SRC_SUBDIRS) m4macros/' Makefile.in
+}
+image() {
+    ship /usr/lib/gtk-2.0/2.10.0/engines /usr/share/themes
+    rm -rf "$IMAGE/usr/share/themes/Emacs"
+}

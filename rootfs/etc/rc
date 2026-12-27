@@ -1,0 +1,24 @@
+#!/bin/sh
+# /etc/rc: run once by init at boot, before the login prompt.
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+
+# Scratch space
+[ -d /tmp ] || mkdir /tmp 2>/dev/null
+# Sockets of X servers, whoever starts them
+mkdir -m 1777 /tmp/.X11-unix /tmp/.ICE-unix 2>/dev/null
+
+# Network: address, default route and /etc/resolv.conf from DHCP, in the background
+if ifconfig eth0 > /dev/null 2>&1; then
+    dhcpc -b eth0
+fi
+
+# The number of this system, for D-Bus: made at the first boot
+if [ -x /usr/bin/dbus-uuidgen ]; then
+    dbus-uuidgen --ensure
+fi
+
+# Local additions
+if [ -r /etc/rc.local ]; then
+    . /etc/rc.local
+fi

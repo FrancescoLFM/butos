@@ -1,0 +1,15 @@
+# Owners and permission bits of the image that aren't the usual ones
+# (scripts/mkext2.py): MODE USER GROUP PATH
+# (?PATH may be missing: it belongs to a port)
+0600 root root /etc/shadow
+0440 root root /etc/sudoers
+0600 root root /etc/securetty
+0700 root root /root
+0755 root root /home
+0755 root root /var/log
+# Programs that need to be root whoever runs them
+4755 root root /bin/su
+4755 root root /usr/bin/sudo
+4755 root root /usr/bin/passwd
+4755 root root /bin/ping
+4755 root root ?/usr/bin/xscreensaver

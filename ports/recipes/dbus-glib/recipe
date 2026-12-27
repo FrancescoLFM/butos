@@ -1,0 +1,16 @@
+version=0.112
+url=https://dbus.freedesktop.org/releases/dbus-glib/dbus-glib-$version.tar.gz
+sha256=7d550dccdfcd286e33895501829ed971eeb65c614e73aadb4a08aeef719b143a
+deps="dbus glib"
+configure="--disable-tests --disable-bash-completion --with-dbus-binding-tool=$HOSTDIR/bin/dbus-binding-tool"
+# dbus-binding-tool runs during the builds of this and of other ports: one for this machine
+prepare() {
+    mkdir host
+    (
+        cd host
+        ../configure --prefix="$HOSTDIR" --disable-shared --disable-tests --disable-bash-completion CC="$HOSTCC"
+        make -C dbus-gmain -j"$JOBS"
+        make -C dbus -j"$JOBS" dbus-binding-tool
+        cp dbus/dbus-binding-tool "$HOSTDIR/bin/"
+    )
+}

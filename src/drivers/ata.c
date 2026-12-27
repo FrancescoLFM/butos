@@ -2,9 +2,30 @@
 #include <include/asm.h>
 #include <libs/print.h>
 #include <libs/string.h>
-#include <libs/alloc.h>
+#include <mm/kheap.h>
 #include <drivers/pci.h>
-#include <cpu/idt.h>
+#include <arch/idt.h>
+#include <mm/vmm.h>
+
+/* Bus master registers of a channel (BAR 4 of the IDE controller) */
+#define BM_COMMAND      0
+#define BM_STATUS       2
+#define BM_TABLE        4
+#define BM_CMD_START    0x01
+#define BM_CMD_TO_RAM   0x08
+#define BM_ST_ACTIVE    0x01
+#define BM_ST_ERROR     0x02
+#define BM_ST_IRQ       0x04
+
+/* A piece of the buffer of a DMA transfer: it can't cross 64 KiB */
+struct prd {
+    uint32_t addr;
+    uint16_t len;               /* 0: 64 KiB */
+    uint16_t flags;
+} __packed;
+
+#define PRD_LAST        0x8000
+#define PRD_MAX         4
 
 void switch_compatibily_mode(struct pci_device_info *pci_dev)
 {
@@ -36,7 +57,11 @@ void ata_channels_init(struct ata_channel *channel_ptr, uint8_t channel_n, struc
 
     #endif
 
-    channel_ptr->bus_master = 0; 
+    channel_ptr->bus_master = 0;
+    if (BAR4(pci_dev->bus, pci_dev->device_number) & 1) {
+        channel_ptr->bus_master = (uint16_t) ((BAR4(pci_dev->bus, pci_dev->device_number) & 0xFFF0) + channel_n * 8);
+        pci_enable(pci_dev->bus, pci_dev->device_number, PCI_CMD_IO | PCI_CMD_MASTER);
+    }
 }
 
 struct ata_drive *ata_drive_init(uint8_t channel_n, uint8_t drive_n, struct pci_device_info *pci_dev)
@@ -116,19 +141,12 @@ void ata_disable_int(struct ata_drive *drive_ptr)
 
 ata_status ata_drive_read_buffer(struct ata_drive *drive_ptr, uint8_t *buffer, uint32_t buff_len)
 {
-    uint32_t i = 0;
-    uint16_t data;
-
-    do {
-        if(ata_drive_wait(drive_ptr)) {
+    for (uint32_t i = 0; i < buff_len; i += ATA_SECTOR_SIZE) {
+        ata_drive_delay(drive_ptr);
+        if (ata_drive_wait(drive_ptr))
             return ATA_SR_ERR;
-        }
-            
-        data = ata_read_word(drive_ptr, ATA_REG_DATA);
-        
-        buffer[i++] = (uint8_t) (data & 0xFF);
-        buffer[i++] = (uint8_t) (data >> 8);
-    } while (i < buff_len);
+        insw((uint16_t) (drive_ptr->channel->base + ATA_REG_DATA), buffer + i, ATA_SECTOR_SIZE / 2);
+    }
 
     return ATA_SUCCESS;
 }
@@ -192,18 +210,10 @@ ata_status ata_drive_identify(struct ata_drive *drive_ptr)
     return ATA_FOUND;
 }
 
-ata_status ata_drive_access_pio(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+/* The address of a transfer goes in the registers of the drive */
+static void ata_setup(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba)
 {
-    uint32_t i = 0;
-    uint16_t rw_val;
-    uint32_t buff_len = sector_n * ATA_SECTOR_SIZE;
-
-    //! Not implemented
-    if (drive_ptr->ident->type == ATAPI)
-        return ATA_NOT_FOUND;
-    if (lba >= drive_ptr->ident->max_lba)
-        return ATA_SR_ERR;
-    else if (drive_ptr->ident->max_lba >= HIGH)
+    if (drive_ptr->ident->max_lba >= HIGH)
         ata_write(drive_ptr, ATA_REG_HDDEVSEL, SETUP_HDDSEL_PIO(HIGH, lba, drive_ptr->drive_n));
     else
         ata_write(drive_ptr, ATA_REG_HDDEVSEL, SETUP_HDDSEL_PIO(LOW, lba, drive_ptr->drive_n));
@@ -211,8 +221,66 @@ ata_status ata_drive_access_pio(struct ata_drive *drive_ptr, uint8_t direction, 
     ata_write(drive_ptr, ATA_REG_LBA0, LBA_LOW(lba));
     ata_write(drive_ptr, ATA_REG_LBA1, LBA_MID(lba));
     ata_write(drive_ptr, ATA_REG_LBA2, LBA_HIGH(lba));
-
     ata_write(drive_ptr, ATA_REG_SECCOUNT0, sector_n);
+}
+
+static void ata_flush(struct ata_drive *drive_ptr)
+{
+    ata_write(drive_ptr, ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
+    while (ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_BSY);
+}
+
+/*
+ * The controller moves the data by itself, buff is contiguous in physical memory as
+ * everything the kernel allocates. Polled, like PIO: the filesystems don't expect to sleep.
+ */
+static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+{
+    static struct prd table[PRD_MAX] __attribute__((aligned(64)));
+    uint16_t bm = drive_ptr->channel->bus_master;
+    uint8_t dir = direction == ATA_READ ? BM_CMD_TO_RAM : 0, status;
+    uint32_t left = sector_n * ATA_SECTOR_SIZE, addr = virt_to_phys(buff);
+    int n = 0;
+
+    while (left > 0) {
+        uint32_t len = MIN(left, 0x10000 - (addr & 0xFFFF));
+
+        table[n].addr = addr;
+        table[n].len = (uint16_t) len;
+        table[n].flags = 0;
+        addr += len;
+        left -= len;
+        n++;
+    }
+    table[n - 1].flags = PRD_LAST;
+
+    outb(bm + BM_COMMAND, 0);
+    outl(bm + BM_TABLE, virt_to_phys(table));
+    outb(bm + BM_STATUS, inb(bm + BM_STATUS) | BM_ST_ERROR | BM_ST_IRQ);    /* cleared by writing ones */
+    outb(bm + BM_COMMAND, dir);
+    ata_setup(drive_ptr, sector_n, lba);
+    ata_write(drive_ptr, ATA_REG_COMMAND, direction == ATA_READ ? ATA_CMD_READ_DMA : ATA_CMD_WRITE_DMA);
+    outb(bm + BM_COMMAND, dir | BM_CMD_START);
+    do
+        status = inb(bm + BM_STATUS);
+    while ((status & (BM_ST_ACTIVE | BM_ST_ERROR)) == BM_ST_ACTIVE);
+    outb(bm + BM_COMMAND, dir);
+    while (ata_read_ctrl(drive_ptr, ATA_REG_ALTSTATUS) & ATA_SR_BSY);
+    if ((status & BM_ST_ERROR) || (ata_read(drive_ptr, ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF | ATA_SR_DRQ)))
+        return ATA_SR_ERR;
+    if (direction == ATA_WRITE)
+        ata_flush(drive_ptr);
+
+    return ATA_SUCCESS;
+}
+
+ata_status ata_drive_access_pio(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+{
+    uint32_t i = 0;
+    uint16_t rw_val;
+    uint32_t buff_len = sector_n * ATA_SECTOR_SIZE;
+
+    ata_setup(drive_ptr, sector_n, lba);
 
     if (direction == ATA_READ) {
         #ifdef DEBUG
@@ -220,7 +288,7 @@ ata_status ata_drive_access_pio(struct ata_drive *drive_ptr, uint8_t direction, 
         #endif
         ata_write(drive_ptr, ATA_REG_COMMAND, ATA_CMD_READ_PIO);
 
-        ata_drive_read_buffer(drive_ptr, buff, buff_len);
+        return ata_drive_read_buffer(drive_ptr, buff, buff_len);
     }
     else if (direction == ATA_WRITE) {
         #ifdef DEBUG
@@ -238,21 +306,36 @@ ata_status ata_drive_access_pio(struct ata_drive *drive_ptr, uint8_t direction, 
             ata_write_word(drive_ptr, ATA_REG_DATA, rw_val);
         } while (i < buff_len);
 
-        ata_write(drive_ptr, ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
-        while (ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_BSY);
+        ata_flush(drive_ptr);
     }
 
     return ATA_SUCCESS;
 }
 
-ata_status ata_drive_read_pio(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+static ata_status ata_drive_access(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff)
 {
-    return ata_drive_access_pio(drive_ptr, ATA_READ, sector_n, lba, buff);
+    //! Not implemented
+    if (drive_ptr->ident->type == ATAPI)
+        return ATA_NOT_FOUND;
+    if (lba >= drive_ptr->ident->max_lba)
+        return ATA_SR_ERR;
+    if (drive_ptr->channel->bus_master != 0 && !((uintptr_t) buff & 1)) {
+        if (ata_drive_access_dma(drive_ptr, direction, sector_n, lba, buff) == ATA_SUCCESS)
+            return ATA_SUCCESS;
+        printk("ata: DMA error at sector %u, trying without\n", lba);
+    }
+
+    return ata_drive_access_pio(drive_ptr, direction, sector_n, lba, buff);
 }
 
-ata_status ata_drive_write_pio(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+ata_status ata_drive_read(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff)
 {
-    return ata_drive_access_pio(drive_ptr, ATA_WRITE, sector_n, lba, buff);
+    return ata_drive_access(drive_ptr, ATA_READ, sector_n, lba, buff);
+}
+
+ata_status ata_drive_write(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+{
+    return ata_drive_access(drive_ptr, ATA_WRITE, sector_n, lba, buff);
 }
 
 
@@ -334,13 +417,12 @@ void ata_drive_delay(struct ata_drive *drive_ptr)
 
 ata_status ata_drive_wait(struct ata_drive *drive_ptr)
 {
-    ata_status errno = ATA_SUCCESS;
+    ata_status status;
 
     while (ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_BSY);
-    while (!(ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_DRQ));
-    errno = ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_ERR;
+    while (!((status = ata_read(drive_ptr, ATA_REG_STATUS)) & (ATA_SR_DRQ | ATA_SR_ERR | ATA_SR_DF)));
 
-    return errno;
+    return status & (ATA_SR_ERR | ATA_SR_DF) ? ATA_SR_ERR : ATA_SUCCESS;
 }
 
 void ata_drive_fini(struct ata_drive *drive_ptr)

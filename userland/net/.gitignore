@@ -1,0 +1,10 @@
+# Programs, built in place
+/ifconfig/ifconfig
+/route/route
+/ping/ping
+/dhcpc/dhcpc
+/nc/nc
+/wget/wget
+/host/host
+/httpd/httpd
+/telnetd/telnetd

@@ -1,0 +1,5 @@
+# The programs Xfce starts for each job (Settings, Preferred Applications)
+WebBrowser=netsurf
+MailReader=sylpheed
+TerminalEmulator=xfce4-terminal
+FileManager=Thunar

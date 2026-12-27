@@ -1,0 +1,7 @@
+version=1.1.6
+url=https://download.gnome.org/sources/libunique/1.1/libunique-$version.tar.bz2
+sha256=e5c8041cef8e33c55732f06a292381cb345db946cf792a4ae18aa5c66cdd4fbb
+deps="gtk2 dbus-glib"
+configure="--disable-gtk-doc --disable-introspection --disable-maintainer-flags"
+CFLAGS="-O2 -Wno-error"
+prepare() { sed -i.old 's/G_CONST_RETURN/const/' unique/*.[ch]; }

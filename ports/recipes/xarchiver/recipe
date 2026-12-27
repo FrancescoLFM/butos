@@ -1,0 +1,6 @@
+version=0.5.4.24
+url=https://github.com/ib/xarchiver/archive/$version/xarchiver-$version.tar.gz
+sha256=ac5775309820196761a7fab4355251e0e74b7fa09156db279b3a440183f97bd7
+deps="gtk2 intltool tar gzip bzip2"
+prepare() { sed -i.old 's/mtime = st\.st_mtim;/mtime.tv_sec = st.st_mtime;/; s/st_mtim\.tv_sec/st_mtime/g; s/st\.st_mtim\.tv_nsec/0/g' src/*.c; }
+image() { ship_all; }

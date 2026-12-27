@@ -1,0 +1,12 @@
+#!/bin/sh
+# Starts the X server and the Xfce desktop on it
+#   startxfce4 [server option]...
+XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+XDG_CONFIG_DIRS=${XDG_CONFIG_DIRS:-/etc/xdg}
+XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/runtime-$(id -u)}
+export XDG_DATA_DIRS XDG_CONFIG_DIRS XDG_RUNTIME_DIR
+mkdir -m 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+
+session=${XDG_CONFIG_HOME:-$HOME/.config}/xfce4/xinitrc
+[ -f "$session" ] || session=/etc/xdg/xfce4/xinitrc
+cd "$HOME" && exec startx "$session" "$@"

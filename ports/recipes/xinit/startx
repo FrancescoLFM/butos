@@ -1,0 +1,25 @@
+#!/bin/sh
+# Starts the X server on the screen of the console, and a session on it:
+# a shell script, by default ~/.xinitrc or /etc/X11/xinitrc. When the session ends
+# so does the server.
+#   startx [/path/of/session] [server option]...       (Xfbdev -help)
+client=$HOME/.xinitrc
+[ -f "$client" ] || client=/etc/X11/xinitrc
+case $1 in /*) client=$1; shift;; esac
+display=:0
+
+# Only who has this cookie may connect
+XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority}
+export XAUTHORITY
+umask 077
+cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+server_auth=$(mktemp /tmp/serverauth.XXXXXX) || exit 1
+trap 'rm -f "$server_auth"' EXIT
+xauth -q -f "$server_auth" add $display . "$cookie" 2>/dev/null
+xauth -q add $display . "$cookie" 2>/dev/null
+umask 022
+
+xinit /bin/sh "$client" -- /usr/bin/Xfbdev $display -nolisten tcp -auth "$server_auth" "$@"
+status=$?
+xauth -q remove $display 2>/dev/null
+exit $status

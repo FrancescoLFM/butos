@@ -1,0 +1,57 @@
+version=3.12.0
+url=https://download.gnome.org/sources/gnome-icon-theme/3.12/gnome-icon-theme-$version.tar.xz
+sha256=359e720b9202d3aba8d477752c4cd11eced368182281d51ffd64c8572b4e503a
+# For gtk-update-icon-cache
+deps="gtk2 hicolor-icon-theme"
+SIZES="16 22 24 32 48"
+# Only the small sizes. Its own makefiles want icon-naming-utils
+build() {
+    {
+        printf '[Icon Theme]\nName=GNOME\nInherits=hicolor\nExample=folder\nDirectories='
+        for d in $(cd gnome && ls -d [0-9]*/*); do
+            case " $SIZES " in *" ${d%%x*} "*) printf '%s,' "$d";; esac
+        done
+        echo
+        for d in $(cd gnome && ls -d [0-9]*/*); do
+            case ${d#*/} in
+            actions) c=Actions;; apps) c=Applications;; categories) c=Categories;; devices) c=Devices;;
+            emblems) c=Emblems;; emotes) c=Emotes;; mimetypes) c=MimeTypes;; places) c=Places;; *) c=Status;;
+            esac
+            printf '\n[%s]\nSize=%s\nContext=%s\nType=Threshold\n' "$d" "${d%%x*}" $c
+        done
+    } > index.theme
+}
+install() {
+    dir=$PKG/usr/share/icons/gnome
+    mkdir -p "$dir"
+    for s in $SIZES; do cp -R gnome/${s}x$s "$dir/"; done
+    find "$dir" -name 'Makefile*' -exec rm -f {} +
+    cp index.theme "$dir/"
+    # Names of older programs
+    for s in $SIZES; do
+        (
+            cd "$dir/${s}x$s"
+            ln -sf ../places/folder.png mimetypes/inode-directory.png
+            ln -sf ../devices/drive-harddisk.png devices/gnome-dev-harddisk.png
+            ln -sf ../apps/utilities-terminal.png apps/terminal.png
+            ln -sf ../apps/utilities-terminal.png apps/Terminal.png
+            ln -sf ../places/user-trash.png places/gnome-stock-trash.png
+            ln -sf ../apps/accessories-text-editor.png apps/gnome-notepad.png
+            ln -sf ../apps/system-file-manager.png apps/Thunar.png
+            ln -sf ../actions/edit-find.png apps/gtk-find.png
+            ln -sf ../actions/system-run.png apps/gtk-execute.png
+            ln -sf ../status/mail-unread.png apps/internet-mail.png
+            ln -sf accessories-dictionary.png apps/xfce4-dict.png
+            ln -sf ../mimetypes/x-office-calendar.png apps/office-calendar.png
+            ln -sf ../mimetypes/x-office-calendar.png apps/xfce-schedule.png
+            for n in justify-fill=format-justify-fill remove=list-remove home=go-home stop=process-stop refresh=view-refresh add=list-add new=document-new \
+                    open=document-open save=document-save print=document-print find=edit-find \
+                    go-back-ltr=go-previous go-forward-ltr=go-next cut=edit-cut copy=edit-copy paste=edit-paste \
+                    quit=application-exit; do
+                if [ -e actions/${n#*=}.png ]; then ln -sf ${n#*=}.png actions/gtk-${n%%=*}.png; fi
+            done
+        )
+    done
+    gtk-update-icon-cache -q -t --index-only "$dir"
+}
+image() { ship /usr/share/icons/gnome; }

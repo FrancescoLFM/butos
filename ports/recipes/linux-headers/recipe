@@ -1,0 +1,24 @@
+# The few Linux headers whose interface butos has, by the name programs know
+version=1
+build() { :; }
+install() {
+    mkdir -p "$PKG/usr/include/linux"
+    cat > "$PKG/usr/include/linux/types.h" <<'EOF'
+#include <stdint.h>
+#include <sys/ioctl.h>
+#include <sys/time.h>
+#include <sys/types.h>
+typedef uint8_t __u8;
+typedef uint16_t __u16;
+typedef uint32_t __u32;
+typedef uint64_t __u64;
+typedef int8_t __s8;
+typedef int16_t __s16;
+typedef int32_t __s32;
+typedef int64_t __s64;
+EOF
+    for h in fb input kd; do
+        case $h in kd) b=ioctl;; *) b=$h;; esac
+        printf '#include <linux/types.h>\n#include <butos/%s.h>\n' $b > "$PKG/usr/include/linux/$h.h"
+    done
+}

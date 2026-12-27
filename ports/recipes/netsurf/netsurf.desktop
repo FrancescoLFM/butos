@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=NetSurf
+GenericName=Web Browser
+GenericName[it]=Browser web
+Comment=Browse the web
+Comment[it]=Naviga sul web
+Exec=netsurf %u
+Icon=netsurf
+Terminal=false
+Categories=GTK;Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;

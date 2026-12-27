@@ -1,0 +1,5 @@
+version=1.16.0
+url=https://cairographics.org/releases/cairo-$version.tar.xz
+sha256=5e7b29b3f113ef870d1e3ecf8adf21f923396401604bda16d44be45e66052331
+deps="pixman fontconfig libpng libXrender libXext glib"
+configure="--enable-xlib --enable-xcb=no --enable-ft --enable-fc --disable-gtk-doc --disable-trace --disable-interpreter --disable-valgrind ax_cv_c_float_words_bigendian=no"

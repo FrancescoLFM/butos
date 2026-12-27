@@ -1,0 +1,25 @@
+version=1.19.7
+url=https://www.x.org/releases/individual/xserver/xorg-server-$version.tar.bz2
+sha256=7112f7128a4f5b06ceb8bba1bdc5e5c9e0fae682a42d35218bc12ba693f4c80c
+deps="pixman libXfont2 libxkbfile libXdmcp libmd linux-headers xkbcomp"
+# Its CARD32 is an unsigned long, the uint32_t of libXfont2 is not
+CFLAGS="-O2 -Wno-incompatible-pointer-types -Wno-array-bounds"
+configure="
+    --enable-kdrive --enable-kdrive-kbd=no --enable-kdrive-mouse=no --enable-kdrive-evdev --enable-xfbdev
+    --disable-xephyr --disable-xfake --disable-xorg --disable-xvfb --disable-xnest --disable-xwin --disable-xquartz
+    --disable-xwayland --disable-dmx --disable-glamor --disable-glx --disable-dri --disable-dri2 --disable-dri3
+    --disable-present --disable-xinerama --disable-xf86vidmode --disable-input-thread
+    --disable-config-udev --disable-config-hal --disable-config-wscons --disable-systemd-logind
+    --disable-unit-tests --disable-docs --disable-devel-docs --without-xmlto --without-fop --without-dtrace
+    --disable-libunwind --disable-tslib --disable-secure-rpc --disable-clientids --disable-strict-compilation
+    --with-default-font-path=/usr/share/fonts/misc,built-ins
+    --with-xkb-path=/usr/share/X11/xkb --with-xkb-output=/tmp --with-xkb-bin-directory=/usr/bin
+    --with-fontrootdir=/usr/share/fonts --with-log-dir=/var/log"
+prepare() {
+    cp "$RECIPES/$name/butos.c" hw/kdrive/linux/linux.c
+    # The kdrive drivers are only for Linux, here "gnu"
+    awk '{ line[NR] = $0 } /KDRIVE_OS_LIB=.*liblinux/ { sub(/\*linux\*\)/, "*linux*|gnu*)", line[NR - 1]) }
+         END { for (i = 1; i <= NR; i++) print line[i] }' configure > configure.new
+    cat configure.new > configure
+}
+image() { ship /usr/bin/Xfbdev; }
