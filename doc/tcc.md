@@ -174,8 +174,8 @@ The whole suite takes about 12 seconds in QEMU (TCG).
 
 * Static linking only: no shared libraries, `-shared`/`-rdynamic` output is
   not usable on butos, no `dlopen`.
-* No bounds checker (`-b`), no backtraces (`-bt`), no threads (`-pthread`,
-  TLS): the libc is single-threaded.
+* No bounds checker (`-b`), no backtraces (`-bt`), no `__thread`
+  (TLS): its linker doesn't have it. The pthread functions work.
 * `-run` programs share tcc's libc: a program that defines its own libc
   function (e.g. `malloc`) gets its own copy, but tcc's libc keeps using
   the original one.

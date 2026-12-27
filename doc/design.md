@@ -88,7 +88,7 @@ Tests are built into `build/tests/` and copied to `/test` only on the test image
 * `wait_queue_sleep(wq)` / `wait_queue_wake(wq)`; sleeps are interruptible by signals
   (return -EINTR, or restart with SA_RESTART).
 * `pid 1` is `/sbin/init`; orphans are reparented to it. If init dies, panic.
-* `fork` copies the address space (eager copy or copy-on-write), shares open files.
+* `fork` copies the address space (copy-on-write), shares open files.
 * `execve` loads i386 ELF files, ET_EXEC or ET_DYN, and their interpreter, closes O_CLOEXEC descriptors, resets
   caught signals to default. Programs starting with `#!` run the named interpreter
   with the script path as argument (`#!/bin/sh` scripts).
@@ -182,7 +182,7 @@ details the contract above:
 * `fork` is copy-on-write: frames are counted (`pmm_ref`), pages of private regions
   become read-only on both sides, and the first write copies them, or takes them back if nobody
   else has them anymore. Heap, anonymous mmap and stack pages are allocated on first touch;
-  ELF segments are loaded eagerly.
+  ELF segments are mapped from the file, read at the first touch (`doc/dynlink.md`).
 * `mmap` of a file maps its pages (`mm/vmobj.c`), loaded at the first touch: `MAP_SHARED`
   writes are seen by every other mapping and by `read` at once, and reach the disk with
   `msync`, `fsync`, `sync` or the last `munmap`; `MAP_PRIVATE` copies the pages it writes.

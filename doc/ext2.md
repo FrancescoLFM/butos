@@ -23,7 +23,8 @@ Files are root's, 0755 if executable on the host, else 0644, with the exceptions
 * Hard and symbolic links, sparse files, sockets and other special files, ids of 32 bits.
   Files up to 2 GiB. No extended attributes, no indexed directories.
 * `ext2.c` mount and vnode operations, `inode.c` inodes and block maps, `dir.c` directories,
-  `alloc.c` bitmaps. Blocks go through a write-back cache (`fs/bcache.c`), 1/64 of the memory.
+  `alloc.c` bitmaps. Blocks go through a write-back cache (`fs/bcache.c`), a sixteenth of
+  the memory but no more than 64 MiB.
 * Metadata operations and the close of a written file sync the cache. An open file that was
   deleted is in the list of orphans of the superblock, as in ext3: if the machine stops, the
   next mount frees it.
