@@ -37,3 +37,6 @@ build/
 /userland/devel/c99/c99
 /userland/devel/ar/ar
 /ports/distfiles/
+/book/node_modules/
+/book/.vitepress/cache/
+/book/.vitepress/dist/

@@ -123,6 +123,21 @@ $(BINFILE): $(ISO) $(INIT)
 	dd seek=$(STAGE2_LBA) bs=512 conv=notrunc if=$(BOOTFILE) of=$@
 	dd seek=$(KERNEL_LBA) bs=512 conv=notrunc if=$(ISO) of=$@
 
+.PHONY: book
+book: book/node_modules
+	$(call color_text,91,"[MAKE] Controllo e compilazione del libro")
+	python3 scripts/check_book.py
+	cd book && npm run build
+
+# The book in a browser, rebuilt at every change
+.PHONY: book-serve
+book-serve: book/node_modules
+	cd book && npm run dev
+
+book/node_modules: book/package-lock.json
+	cd book && npm ci
+	touch $@
+
 .PHONY: silent
 silent:
 	@make -s 2>/dev/null
