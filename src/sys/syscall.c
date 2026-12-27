@@ -125,6 +125,10 @@ static const syscall_fn syscall_table[SYS_MAX] = {
     SC(SYS_tkill, sys_tkill),
     SC(SYS_futex, sys_futex),
     SC(SYS_sigtimedwait, sys_sigtimedwait),
+    SC(SYS_inotify_init1, sys_inotify_init1),
+    SC(SYS_getrandom, sys_getrandom),
+    SC(SYS_inotify_add_watch, sys_inotify_add_watch),
+    SC(SYS_inotify_rm_watch, sys_inotify_rm_watch),
 };
 
 void syscall_dispatch(struct trapframe *tf)

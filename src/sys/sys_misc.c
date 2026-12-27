@@ -9,6 +9,7 @@
 #include <include/version.h>
 #include <libs/klog.h>
 #include <libs/print.h>
+#include <libs/random.h>
 #include <libs/string.h>
 #include <mm/kheap.h>
 #include <mm/pmm.h>
@@ -184,4 +185,25 @@ long sys_poll(void *ufds, unsigned int nfds, int timeout)
     kfree(fds);
 
     return ret;
+}
+
+long sys_getrandom(void *ubuf, size_t n, unsigned int flags)
+{
+    uint8_t buf[256];
+    size_t done = 0;
+
+    if (flags & ~3u)
+        return -EINVAL;
+    n = MIN(n, (size_t) 0x7FFFFFFF);
+    while (done < n) {
+        size_t chunk = MIN(n - done, sizeof(buf));
+
+        random_bytes(buf, chunk);
+        if (copy_to_user((uint8_t *) ubuf + done, buf, chunk))
+            return done > 0 ? (long) done : -EFAULT;
+        done += chunk;
+    }
+    memset(buf, 0, sizeof(buf));
+
+    return (long) done;
 }

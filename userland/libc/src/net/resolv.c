@@ -533,3 +533,62 @@ int __addr_to_name(struct in_addr addr, char *name)
     free(m);
     return n;
 }
+
+/* ---- <resolv.h> ---- */
+
+int res_init(void)
+{
+    /* The configuration is read again at each question */
+    return 0;
+}
+
+int res_query(const char *name, int class, int type, unsigned char *answer, int size)
+{
+    unsigned char *m = malloc(ANSWER_MAX);
+    struct conf c;
+    int n;
+
+    if (!m || class != CLASS_IN || size < 0) {
+        free(m);
+        h_errno = NO_RECOVERY;
+        return -1;
+    }
+    read_conf(&c);
+    n = ask(&c, name, type, m);
+    if (n > 0) {
+        memcpy(answer, m, (size_t) (n < size ? n : size));
+        if (get16(m + 6) == 0) {
+            h_errno = NO_DATA;
+            n = -1;
+        }
+    } else {
+        h_errno = n == EAI_NONAME ? HOST_NOT_FOUND : n == EAI_AGAIN ? TRY_AGAIN : NO_RECOVERY;
+        n = -1;
+    }
+    free(m);
+    return n;
+}
+
+int res_search(const char *name, int class, int type, unsigned char *answer, int size)
+{
+    return res_query(name, class, type, answer, size);
+}
+
+int dn_expand(const unsigned char *msg, const unsigned char *end, const unsigned char *src, char *dst, int size)
+{
+    char name[__NAME_SIZE];
+    size_t len = (size_t) (end - msg), next;
+
+    if (src < msg || src >= end || !get_name(msg, len, (size_t) (src - msg), name) || (int) strlen(name) >= size)
+        return -1;
+    strcpy(dst, name);
+    next = skip_name(msg, len, (size_t) (src - msg));
+    return next ? (int) (next - (size_t) (src - msg)) : -1;
+}
+
+int dn_skipname(const unsigned char *src, const unsigned char *end)
+{
+    size_t next = skip_name(src, (size_t) (end - src), 0);
+
+    return next ? (int) next : -1;
+}

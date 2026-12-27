@@ -6,39 +6,39 @@
 
 __BEGIN_DECLS
 
-#ifndef __B_WINT_DEFINED
-#define __B_WINT_DEFINED
-#endif
+#ifndef _BUTOS_WINT_T
+#define _BUTOS_WINT_T
 #ifdef __WINT_TYPE__
-typedef __WINT_TYPE__ __b_wint_t;
+typedef __WINT_TYPE__ wint_t;
 #else
-typedef unsigned int __b_wint_t;
+typedef unsigned int wint_t;
+#endif
 #endif
 
 typedef unsigned long wctype_t;
 typedef const int *wctrans_t;
 
 #ifndef WEOF
-#define WEOF ((__b_wint_t) -1)
+#define WEOF ((wint_t) -1)
 #endif
 
-int     iswalnum(__b_wint_t);
-int     iswalpha(__b_wint_t);
-int     iswblank(__b_wint_t);
-int     iswcntrl(__b_wint_t);
-int     iswdigit(__b_wint_t);
-int     iswgraph(__b_wint_t);
-int     iswlower(__b_wint_t);
-int     iswprint(__b_wint_t);
-int     iswpunct(__b_wint_t);
-int     iswspace(__b_wint_t);
-int     iswupper(__b_wint_t);
-int     iswxdigit(__b_wint_t);
-int     iswctype(__b_wint_t, wctype_t);
+int     iswalnum(wint_t);
+int     iswalpha(wint_t);
+int     iswblank(wint_t);
+int     iswcntrl(wint_t);
+int     iswdigit(wint_t);
+int     iswgraph(wint_t);
+int     iswlower(wint_t);
+int     iswprint(wint_t);
+int     iswpunct(wint_t);
+int     iswspace(wint_t);
+int     iswupper(wint_t);
+int     iswxdigit(wint_t);
+int     iswctype(wint_t, wctype_t);
 wctype_t wctype(const char *);
-__b_wint_t towlower(__b_wint_t);
-__b_wint_t towupper(__b_wint_t);
-__b_wint_t towctrans(__b_wint_t, wctrans_t);
+wint_t towlower(wint_t);
+wint_t towupper(wint_t);
+wint_t towctrans(wint_t, wctrans_t);
 wctrans_t wctrans(const char *);
 
 __END_DECLS

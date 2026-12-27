@@ -54,6 +54,7 @@ struct file {
     void *priv;
     char *path;             /* path it was opened with, NULL if none */
     struct vnode *vnode;    /* file of a filesystem (referenced), NULL for pipes */
+    uint32_t unwatched;     /* inotify.c: state of the watches in which nobody watched it */
 };
 
 struct fdtable {

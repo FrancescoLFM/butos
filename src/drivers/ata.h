@@ -111,7 +111,7 @@ struct ata_channel
 {
     uint16_t base;
     uint16_t ctrl;
-    uint16_t bus_master;
+    uint16_t bus_master;    // port of its registers, 0: no DMA
 };
 
 struct ata_drive
@@ -155,8 +155,9 @@ ata_status ata_drive_identify(struct ata_drive *drive_ptr);
   * See the ATA documentation for more informations https://wiki.osdev.org/ATA_PIO_Mode
 */
 ata_status ata_drive_access_pio(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff);
-ata_status ata_drive_read_pio(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff);
-ata_status ata_drive_write_pio(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff);
+/* The two ways to use a drive: with DMA if the controller can, else (or if it fails) PIO */
+ata_status ata_drive_read(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff);
+ata_status ata_drive_write(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lba, uint8_t *buff);
 
 ata_status ata_drive_get_status (struct ata_drive *drive_ptr);
 void ata_drive_print_status(struct ata_drive *drive_ptr);

@@ -41,6 +41,9 @@ int __fp_parse(const char *s, char **end, int bits, int emin, int emax,
 /* Shared by the exec family and posix_spawn */
 int __execvpe(const char *file, char *const argv[], char *const envp[]);
 
+/* locale/: what setlocale(category, NULL) returns */
+const char *__locale_name(int category);
+
 /* time/: civil conversions */
 struct tm;
 long long __tm_to_secs(const struct tm *);

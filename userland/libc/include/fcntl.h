@@ -32,6 +32,11 @@ struct flock {
 #define O_BINARY 0
 #define O_TEXT   0
 
+/* BSD names */
+#define FAPPEND     O_APPEND
+#define FNDELAY     O_NONBLOCK
+#define FNONBLOCK   O_NONBLOCK
+
 #define POSIX_FADV_NORMAL     0
 #define POSIX_FADV_RANDOM     1
 #define POSIX_FADV_SEQUENTIAL 2

@@ -58,6 +58,7 @@ struct usock {
     size_t namelen;             /* 0: no name */
     int bound;                  /* the one reached by the name (accepted sockets share it) */
     struct vnode *vnode;        /* file it is bound to */
+    struct ucred self, other;   /* listening: who called listen; connected: SO_PEERCRED */
 
     struct ring rx;             /* streams */
     uint32_t rx_pos;            /* position in the stream of the first byte of rx */
@@ -84,6 +85,7 @@ static struct usock *usock_new(struct socket *so)
         return NULL;
     u->so = so;
     u->msgs_tail = &u->msgs;
+    u->other = (struct ucred) { 0, (uid_t) -1, (gid_t) -1 };
     u->next = usocks;
     usocks = u;
     so->pcb = u;
@@ -422,6 +424,23 @@ static void unix_close(struct socket *so)
     reap();
 }
 
+static struct ucred cred_now(void)
+{
+    return (struct ucred) { current->pid, current->cred.euid, current->cred.egid };
+}
+
+static int unix_getsockopt(struct socket *so, int level, int name, void *val, size_t *len)
+{
+    struct usock *u = so->pcb;
+
+    if (level != SOL_SOCKET || name != SO_PEERCRED)
+        return -ENOPROTOOPT;
+    *len = MIN(*len, sizeof(u->other));
+    memcpy(val, &u->other, *len);
+
+    return 0;
+}
+
 static int unix_pair(struct socket *sa, struct socket *sb)
 {
     struct usock *a = sa->pcb, *b = sb->pcb;
@@ -431,6 +450,7 @@ static int unix_pair(struct socket *sa, struct socket *sb)
     a->peer = b;
     b->peer = a;
     a->state = b->state = U_CONNECTED;
+    a->other = b->other = cred_now();
 
     return 0;
 }
@@ -462,6 +482,7 @@ static int stream_listen(struct socket *so, int backlog)
     if (u->namelen == 0 || (u->state != U_IDLE && u->state != U_LISTEN))
         return -EINVAL;
     u->state = U_LISTEN;
+    u->self = cred_now();
     u->backlog = MIN(MAX(backlog, 1), SOMAXCONN);
     sock_wake(so);
 
@@ -506,6 +527,7 @@ static int stream_connect(struct socket *so, const struct sockaddr *addr, size_t
         sock_free(server);
         return err;
     }
+    u->other = l->self;
     s->name = l->name;
     s->namelen = l->namelen;
     for (tail = &l->pending; *tail != NULL; tail = &(*tail)->pending_next)
@@ -849,6 +871,7 @@ const struct sock_ops unix_stream_ops = {
     .recv = stream_recv,
     .poll = stream_poll,
     .shutdown = unix_shutdown,
+    .getsockopt = unix_getsockopt,
     .ioctl = unix_ioctl,
     .close = unix_close,
 };
@@ -865,6 +888,7 @@ const struct sock_ops unix_dgram_ops = {
     .recv = dgram_recv,
     .poll = dgram_poll,
     .shutdown = unix_shutdown,
+    .getsockopt = unix_getsockopt,
     .ioctl = unix_ioctl,
     .close = unix_close,
 };

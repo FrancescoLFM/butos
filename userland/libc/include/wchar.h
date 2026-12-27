@@ -7,10 +7,13 @@
 
 __BEGIN_DECLS
 
+#ifndef _BUTOS_WINT_T
+#define _BUTOS_WINT_T
 #ifdef __WINT_TYPE__
 typedef __WINT_TYPE__ wint_t;
 #else
 typedef unsigned int wint_t;
+#endif
 #endif
 
 typedef struct {

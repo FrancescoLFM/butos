@@ -4,6 +4,7 @@
 #include <drivers/tty.h>
 #include <drivers/usb/usb.h>
 #include <proc/proc.h>
+#include <proc/sched.h>
 #include <net/net.h>
 #include <arch/pit.h>
 #include <mm/kheap.h>
@@ -36,11 +37,11 @@ enum pkind {
     K_ROOT, K_SELF, K_GLOBAL, K_NET_DIR, K_NET, K_PID_DIR, K_STATUS, K_CMDLINE, K_STAT, K_CWD, K_FD_DIR, K_FD,
 };
 
-enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS, G_USB };
+enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS, G_USB, G_STAT };
 
 static const char *const global_names[] = {
     "meminfo", "uptime", "loadavg", "mounts", "partitions", "cpuinfo", "version", "filesystems",
-    "usb",
+    "usb", "stat",
 };
 
 /* Entries of a process directory, in order */
@@ -561,6 +562,7 @@ static void gen_global(struct text *t, int which)
 
         add(t, "MemTotal:       %8u kB\nMemFree:        %8u kB\nMemAvailable:   %8u kB\n", total, free, free);
         add(t, "Buffers:        %8u kB\nCached:         %8u kB\n", 0u, 0u);
+        add(t, "SwapTotal:      %8u kB\nSwapFree:       %8u kB\n", 0u, 0u);
         add(t, "KernelHeap:     %8u kB\n", (unsigned) (kheap_used() / 1024));
         break;
     }
@@ -590,14 +592,21 @@ static void gen_global(struct text *t, int which)
     case G_CPUINFO:
         gen_cpuinfo(t);
         break;
-    case G_USB:
-        usb_for_each(gen_usb, t);
-        break;
     case G_VERSION:
         add(t, "%s version %s (i686-elf-gcc) %s\n", BUTOS_SYSNAME, BUTOS_RELEASE, BUTOS_VERSION);
         break;
     case G_FILESYSTEMS:
         add(t, "\tvfat\nnodev\ttmpfs\nnodev\tprocfs\nnodev\tdevfs\n");
+        break;
+    case G_STAT:
+        for (int i = 0; i < 2; i++)
+            add(t, "%s %u 0 %u %u 0 0 0 0 0 0\n", i == 0 ? "cpu " : "cpu0", cpu_ticks[CPU_USER],
+                cpu_ticks[CPU_SYSTEM], cpu_ticks[CPU_IDLE]);
+        add(t, "btime %u\nprocesses %d\nprocs_running %u\nprocs_blocked 0\n",
+            (unsigned) time_now() - now / BUTOS_HZ, last_pid(), count_threads(1));
+        break;
+    case G_USB:
+        usb_for_each(gen_usb, t);
         break;
     default:
         break;

@@ -9,7 +9,7 @@
 disk_status disk_read(struct disk *disk, uint8_t n, uint32_t lba, uint8_t *buff) {
     switch (disk->type) {
         case ATA_DRIVE:
-        if (ata_drive_read_pio((struct ata_drive *) disk->drive_ptr, n, lba + disk->part_offset, buff))
+        if (ata_drive_read((struct ata_drive *) disk->drive_ptr, n, lba + disk->part_offset, buff))
             return DISK_ERROR;
         break;
     }
@@ -20,7 +20,7 @@ disk_status disk_read(struct disk *disk, uint8_t n, uint32_t lba, uint8_t *buff)
 disk_status disk_write(struct disk *disk, uint8_t n, uint32_t lba, uint8_t *buff) {
     switch (disk->type) {
         case ATA_DRIVE:
-        if (ata_drive_write_pio((struct ata_drive *) disk->drive_ptr, n, lba + disk->part_offset, buff))
+        if (ata_drive_write((struct ata_drive *) disk->drive_ptr, n, lba + disk->part_offset, buff))
             return DISK_ERROR;
         break;
     }

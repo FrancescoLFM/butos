@@ -85,23 +85,6 @@ int open(const char *path, int flags, ...)
     return __sc3(SYS_open, path, flags, mode);
 }
 
-int openat(int dirfd, const char *path, int flags, ...)
-{
-    mode_t mode = 0;
-
-    if (flags & O_CREAT) {
-        va_list ap;
-        va_start(ap, flags);
-        mode = va_arg(ap, mode_t);
-        va_end(ap);
-    }
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return __sc3(SYS_open, path, flags, mode);
-}
-
 int creat(const char *path, mode_t mode)
 {
     return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);

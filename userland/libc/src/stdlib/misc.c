@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <sys/random.h>
 
 int abs(int a) { return a < 0 ? -a : a; }
 long labs(long a) { return a < 0 ? -a : a; }
@@ -302,16 +303,18 @@ void lcong48(unsigned short p[7])
     c48 = p[6];
 }
 
+/* From the kernel: unlike the generators above, fit for keys and names nobody must guess */
+void arc4random_buf(void *buf, size_t n)
+{
+    getrandom(buf, n, 0);
+}
+
 unsigned arc4random(void)
 {
-    static uint64_t s;
-    static int seeded;
+    unsigned r;
 
-    if (!seeded) {
-        s = (uint64_t) (uintptr_t) &s ^ 0x9e3779b97f4a7c15ULL ^ (uint64_t) rng_state;
-        seeded = 1;
-    }
-    return rng_next(&s) ^ (rng_next(&s) << 1);
+    arc4random_buf(&r, sizeof r);
+    return r;
 }
 
 unsigned arc4random_uniform(unsigned n)
@@ -325,13 +328,6 @@ unsigned arc4random_uniform(unsigned n)
         r = arc4random();
     while (r < min);
     return r % n;
-}
-
-void arc4random_buf(void *buf, size_t n)
-{
-    unsigned char *p = buf;
-    while (n--)
-        *p++ = (unsigned char) arc4random();
 }
 
 /* ---- a64l / l64a ---- */

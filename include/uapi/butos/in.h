@@ -31,6 +31,17 @@ struct sockaddr_in {
 /* Level IPPROTO_IP */
 #define IP_TOS              1   /* accepted, ignored */
 #define IP_TTL              2
+/* Not implemented: there is no multicast */
+#define IP_MULTICAST_IF     32
+#define IP_MULTICAST_TTL    33
+#define IP_MULTICAST_LOOP   34
+#define IP_ADD_MEMBERSHIP   35
+#define IP_DROP_MEMBERSHIP  36
+
+struct ip_mreq {
+    struct in_addr  imr_multiaddr;
+    struct in_addr  imr_interface;
+};
 
 /* Level IPPROTO_TCP */
 #define TCP_NODELAY         1

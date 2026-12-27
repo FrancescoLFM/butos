@@ -17,6 +17,30 @@ static int has(const char *path, const char *text)
     return strstr(buf, text) != NULL;
 }
 
+static void test_inet6(void)
+{
+    static const char *const same[] = {
+        "::", "::1", "1::", "fe80::1:2", "2001:db8::1", "::ffff:1.2.3.4", "1:2:3:4:5:6:7:8", "1:0:3:4:5:6:7:8",
+        "1::4:0:0:7:8", NULL
+    };
+    static const char *const bad[] = {
+        "", ":", ":::", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::", "1:", ":1", "::1.2.3", "::g",
+        "1:2:3:4:5:6:7::8:9", NULL
+    };
+    struct in6_addr a;
+    char buf[INET6_ADDRSTRLEN];
+
+    for (int i = 0; same[i] != NULL; i++) {
+        CHECK_EQ(inet_pton(AF_INET6, same[i], &a), 1);
+        CHECK(inet_ntop(AF_INET6, &a, buf, sizeof buf) == buf);
+        CHECK(!strcmp(buf, same[i]));
+    }
+    for (int i = 0; bad[i] != NULL; i++)
+        CHECK_EQ(inet_pton(AF_INET6, bad[i], &a), 0);
+    CHECK_EQ(inet_pton(AF_INET6, "0:0:0:0:0:0:0:1", &a), 1);
+    CHECK(IN6_IS_ADDR_LOOPBACK(&a) && !memcmp(&a, &in6addr_loopback, 16));
+}
+
 static void test_text(void)
 {
     struct in_addr a;
@@ -39,7 +63,8 @@ static void test_text(void)
     CHECK_EQ(inet_pton(AF_INET, "127.1", &a), 0);
     CHECK_EQ(inet_pton(AF_INET, "01.2.3.4", &a), 0);
     CHECK_EQ(inet_pton(AF_INET, "1.2.3.4.", &a), 0);
-    CHECK_ERR(inet_pton(AF_INET6, "::1", &a), EAFNOSUPPORT);
+    CHECK_ERR(inet_pton(AF_UNIX, "::1", &a), EAFNOSUPPORT);
+    test_inet6();
     CHECK(inet_ntop(AF_INET, &a, buf, 4) == NULL && errno == ENOSPC);
 }
 

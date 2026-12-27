@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <langinfo.h>
 #include "../internal/libc.h"
 
 char *tzname[2] = { "UTC", "UTC" };
@@ -236,20 +237,20 @@ size_t strftime(char *restrict s, size_t max, const char *restrict fmt, const st
         tmp[0] = 0;
         switch (*fmt) {
         case 'a':
-            snprintf(tmp, sizeof tmp, "%.3s", (unsigned) tm->tm_wday < 7 ? wday_name[tm->tm_wday] : "?");
+            ins = (unsigned) tm->tm_wday < 7 ? nl_langinfo(ABDAY_1 + tm->tm_wday) : "?";
             break;
         case 'A':
-            ins = (unsigned) tm->tm_wday < 7 ? wday_name[tm->tm_wday] : "?";
+            ins = (unsigned) tm->tm_wday < 7 ? nl_langinfo(DAY_1 + tm->tm_wday) : "?";
             break;
         case 'b':
         case 'h':
-            snprintf(tmp, sizeof tmp, "%.3s", (unsigned) tm->tm_mon < 12 ? mon_name[tm->tm_mon] : "?");
+            ins = (unsigned) tm->tm_mon < 12 ? nl_langinfo(ABMON_1 + tm->tm_mon) : "?";
             break;
         case 'B':
-            ins = (unsigned) tm->tm_mon < 12 ? mon_name[tm->tm_mon] : "?";
+            ins = (unsigned) tm->tm_mon < 12 ? nl_langinfo(MON_1 + tm->tm_mon) : "?";
             break;
         case 'c':
-            strftime(tmp, sizeof tmp, "%a %b %e %H:%M:%S %Y", tm);
+            strftime(tmp, sizeof tmp, nl_langinfo(D_T_FMT), tm);
             break;
         case 'C':
             snprintf(tmp, sizeof tmp, "%02d", (tm->tm_year + 1900) / 100);
@@ -304,13 +305,13 @@ size_t strftime(char *restrict s, size_t max, const char *restrict fmt, const st
             ins = "\n";
             break;
         case 'p':
-            ins = tm->tm_hour < 12 ? "AM" : "PM";
+            ins = nl_langinfo(tm->tm_hour < 12 ? AM_STR : PM_STR);
             break;
         case 'P':
             ins = tm->tm_hour < 12 ? "am" : "pm";
             break;
         case 'r':
-            strftime(tmp, sizeof tmp, "%I:%M:%S %p", tm);
+            strftime(tmp, sizeof tmp, nl_langinfo(T_FMT_AMPM), tm);
             break;
         case 'R':
             strftime(tmp, sizeof tmp, "%H:%M", tm);
@@ -345,10 +346,10 @@ size_t strftime(char *restrict s, size_t max, const char *restrict fmt, const st
             snprintf(tmp, sizeof tmp, "%02d", (tm->tm_yday + 7 - (tm->tm_wday + 6) % 7) / 7);
             break;
         case 'x':
-            strftime(tmp, sizeof tmp, "%m/%d/%y", tm);
+            strftime(tmp, sizeof tmp, nl_langinfo(D_FMT), tm);
             break;
         case 'X':
-            strftime(tmp, sizeof tmp, "%H:%M:%S", tm);
+            strftime(tmp, sizeof tmp, nl_langinfo(T_FMT), tm);
             break;
         case 'y':
             snprintf(tmp, sizeof tmp, "%02d", ((tm->tm_year + 1900) % 100 + 100) % 100);

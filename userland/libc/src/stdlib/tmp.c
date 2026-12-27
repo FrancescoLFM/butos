@@ -11,23 +11,13 @@
 #include <sys/stat.h>
 #include "../stdio/stdio_impl.h"
 
-static unsigned long long tmp_seed;
-
 static void fill_random(char *x, int n)
 {
     static const char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     int i;
 
-    if (!tmp_seed) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        tmp_seed = (unsigned long long) ts.tv_nsec ^ ((unsigned long long) ts.tv_sec << 20) ^
-                   ((unsigned long long) getpid() << 40) ^ (unsigned long long) (size_t) x;
-    }
-    for (i = 0; i < n; i++) {
-        tmp_seed = tmp_seed * 6364136223846793005ULL + 1442695040888963407ULL;
-        x[i] = chars[(tmp_seed >> 33) % 62];
-    }
+    for (i = 0; i < n; i++)
+        x[i] = chars[arc4random_uniform(62)];
 }
 
 /* Replaces the six X before `suffix` characters and tries `make` until it succeeds */

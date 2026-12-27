@@ -111,6 +111,7 @@ struct vnode {
     const struct vnode_ops *ops;
     void *priv;
     struct vmobj *obj;          /* while the file is mapped (mm/vmobj.h) */
+    struct inotify_watch *watches;  /* who wants to know what happens to it (inotify.h) */
     struct mount *mounted;      /* mount covering this directory, if any */
     struct vnode *hash_next;
     struct vnode *all_next, *all_prev;
@@ -188,6 +189,8 @@ int vfs_truncate(const char *path, off_t length);
 int vfs_link(const char *from, const char *to);
 int vfs_symlink(const char *target, const char *path);
 int vfs_readlink(const char *path, char *buf, size_t size);
+/* inotify_add_watch on an instance */
+int vfs_watch(struct file *instance, const char *path, uint32_t mask);
 int vfs_setattr(const char *path, const struct vattr *va, int follow);
 int vfs_chdir(const char *path);
 /* AF_UNIX names: creates a socket file (-EEXIST if the path exists), finds an existing one

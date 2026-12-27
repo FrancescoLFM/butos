@@ -15,6 +15,9 @@ typedef struct {
 } fd_set;
 
 #define __FD_BITS       (8 * (int) sizeof(unsigned long))
+/* Historical names, for programs that look inside */
+typedef unsigned long fd_mask;
+#define NFDBITS         __FD_BITS
 #define FD_ZERO(s)      memset((s), 0, sizeof(fd_set))
 #define FD_SET(d, s)    ((s)->fds_bits[(d) / __FD_BITS] |= (1UL << ((d) % __FD_BITS)))
 #define FD_CLR(d, s)    ((s)->fds_bits[(d) / __FD_BITS] &= ~(1UL << ((d) % __FD_BITS)))

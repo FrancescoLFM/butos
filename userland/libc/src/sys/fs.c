@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <utime.h>
-#include <time.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
@@ -22,28 +21,9 @@ int lstat(const char *path, struct stat *st)
     return __sc2(SYS_lstat, path, st);
 }
 
-int fstatat(int dirfd, const char *path, struct stat *st, int flags)
-{
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return (flags & AT_SYMLINK_NOFOLLOW) ? lstat(path, st) : stat(path, st);
-}
-
 int access(const char *path, int mode)
 {
     return __sc2(SYS_access, path, mode);
-}
-
-int faccessat(int dirfd, const char *path, int mode, int flags)
-{
-    (void) flags;
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return access(path, mode);
 }
 
 int chdir(const char *path)
@@ -89,15 +69,6 @@ int unlink(const char *path)
     return __sc1(SYS_unlink, path);
 }
 
-int unlinkat(int dirfd, const char *path, int flags)
-{
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return (flags & AT_REMOVEDIR) ? __sc1(SYS_rmdir, path) : unlink(path);
-}
-
 int rmdir(const char *path)
 {
     return __sc1(SYS_rmdir, path);
@@ -106,15 +77,6 @@ int rmdir(const char *path)
 int mkdir(const char *path, mode_t mode)
 {
     return __sc2(SYS_mkdir, path, mode);
-}
-
-int mkdirat(int dirfd, const char *path, mode_t mode)
-{
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return mkdir(path, mode);
 }
 
 int mkfifo(const char *path, mode_t mode)
@@ -137,15 +99,6 @@ int mknod(const char *path, mode_t mode, dev_t dev)
 int rename(const char *old, const char *new)
 {
     return __sc2(SYS_rename, old, new);
-}
-
-int renameat(int fd1, const char *old, int fd2, const char *new)
-{
-    if ((fd1 != AT_FDCWD && old[0] != '/') || (fd2 != AT_FDCWD && new[0] != '/')) {
-        errno = ENOSYS;
-        return -1;
-    }
-    return rename(old, new);
 }
 
 int link(const char *old, const char *new)
@@ -178,16 +131,6 @@ int chmod(const char *path, mode_t mode)
     return __sc2(SYS_chmod, path, mode);
 }
 
-int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
-{
-    (void) flags;
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return chmod(path, mode);
-}
-
 int chown(const char *path, uid_t uid, gid_t gid)
 {
     return __sc3(SYS_chown, path, uid, gid);
@@ -212,54 +155,6 @@ int utimes(const char *path, const struct timeval tv[2])
     ub.actime = tv[0].tv_sec;
     ub.modtime = tv[1].tv_sec;
     return utime(path, &ub);
-}
-
-int lutimes(const char *path, const struct timeval tv[2])
-{
-    return utimes(path, tv);
-}
-
-int utimensat(int dirfd, const char *path, const struct timespec ts[2], int flags)
-{
-    struct utimbuf ub;
-    struct stat st;
-
-    (void) flags;
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    if (!ts || (ts[0].tv_nsec == UTIME_NOW && ts[1].tv_nsec == UTIME_NOW))
-        return utime(path, NULL);
-    if (stat(path, &st) < 0)
-        return -1;
-    ub.actime = ts[0].tv_nsec == UTIME_OMIT ? st.st_atime : ts[0].tv_sec;
-    ub.modtime = ts[1].tv_nsec == UTIME_OMIT ? st.st_mtime : ts[1].tv_sec;
-    if (ts[0].tv_nsec == UTIME_NOW || ts[1].tv_nsec == UTIME_NOW) {
-        struct timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        if (ts[0].tv_nsec == UTIME_NOW)
-            ub.actime = now.tv_sec;
-        if (ts[1].tv_nsec == UTIME_NOW)
-            ub.modtime = now.tv_sec;
-    }
-    return utime(path, &ub);
-}
-
-int futimens(int fd, const struct timespec ts[2])
-{
-    (void) fd;
-    (void) ts;
-    errno = ENOSYS;
-    return -1;
-}
-
-int futimes(int fd, const struct timeval tv[2])
-{
-    (void) fd;
-    (void) tv;
-    errno = ENOSYS;
-    return -1;
 }
 
 int statvfs(const char *path, struct statvfs *buf)

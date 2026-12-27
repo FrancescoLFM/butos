@@ -127,6 +127,10 @@
 #define SYS_tkill           114 /* (tid, sig), only threads of the process */
 #define SYS_futex           115 /* (int *, op, val, const struct timespec *deadline, clockid) */
 #define SYS_sigtimedwait    116 /* (const sigset_t *, siginfo_t *, const struct timespec *) -> signal */
+#define SYS_inotify_init1   117 /* (flags) -> fd, see <butos/inotify.h> */
+#define SYS_inotify_add_watch 118 /* (fd, path, mask) -> watch */
+#define SYS_inotify_rm_watch 119 /* (fd, watch) */
+#define SYS_getrandom       120 /* (buf, len, flags) -> len: fit for keys, never waits */
 
 #define SYS_MAX             128
 

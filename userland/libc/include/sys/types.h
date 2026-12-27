@@ -32,11 +32,17 @@ typedef off_t           loff_t;
 typedef unsigned char   u_char;
 typedef unsigned short  u_short;
 typedef unsigned int    u_int;
+typedef unsigned short  ushort;
+typedef unsigned int    uint;
+typedef unsigned long   ulong;
 typedef unsigned long   u_long;
 typedef unsigned char   u_int8_t;
 typedef unsigned short  u_int16_t;
 typedef unsigned int    u_int32_t;
 typedef unsigned long long u_int64_t;
 typedef char           *caddr_t;
+
+/* Old programs expect it from here */
+#include <sys/select.h>
 
 #endif

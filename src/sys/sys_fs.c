@@ -2,6 +2,7 @@
 #include <proc/proc.h>
 #include <proc/signal.h>
 #include <fs/vfs.h>
+#include <fs/inotify.h>
 #include <fs/pipe.h>
 #include <arch/uaccess.h>
 #include <mm/kheap.h>
@@ -696,13 +697,18 @@ long sys_fchmod(int fd, mode_t mode)
 {
     struct vattr va = { .mask = VA_MODE, .mode = mode & 07777 };
     struct file *f = fd_get(fd);
+    int err;
 
     if (f == NULL)
         return -EBADF;
     if (f->vnode == NULL)
         return -EINVAL;
 
-    return vfs_fsetattr(f->vnode, &va);
+    err = vfs_fsetattr(f->vnode, &va);
+    if (!err)
+        inotify_file(f, IN_ATTRIB);
+
+    return err;
 }
 
 long sys_utime(const char *upath, const void *utimes)
@@ -758,13 +764,18 @@ long sys_fchown(int fd, uid_t uid, gid_t gid)
 {
     struct vattr va = { .mask = VA_OWNER, .uid = uid, .gid = gid };
     struct file *f = fd_get(fd);
+    int err;
 
     if (f == NULL)
         return -EBADF;
     if (f->vnode == NULL)
         return -EINVAL;
 
-    return vfs_fsetattr(f->vnode, &va);
+    err = vfs_fsetattr(f->vnode, &va);
+    if (!err)
+        inotify_file(f, IN_ATTRIB);
+
+    return err;
 }
 
 long sys_readlink(const char *upath, char *ubuf, size_t size)
@@ -854,4 +865,33 @@ long sys_mount(const char *usource, const char *utarget, const char *ufstype, un
 long sys_umount(const char *utarget)
 {
     return is_root() ? with_path(utarget, vfs_umount) : -EPERM;
+}
+
+long sys_inotify_init1(int flags)
+{
+    return inotify_create(flags);
+}
+
+long sys_inotify_add_watch(int fd, const char *upath, unsigned int mask)
+{
+    struct file *f = fd_get(fd);
+    char *path;
+    int r;
+
+    if (f == NULL)
+        return -EBADF;
+    r = user_path(upath, &path);
+    if (r)
+        return r;
+    r = vfs_watch(f, path, mask);
+    kfree(path);
+
+    return r;
+}
+
+long sys_inotify_rm_watch(int fd, int wd)
+{
+    struct file *f = fd_get(fd);
+
+    return f != NULL ? inotify_unwatch(f, wd) : -EBADF;
 }

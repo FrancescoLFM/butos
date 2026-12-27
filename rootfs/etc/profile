@@ -9,12 +9,14 @@ EDITOR=${EDITOR:-texted}
 PAGER=${PAGER:-more}
 export PATH HOME USER LOGNAME SHELL TERM EDITOR PAGER
 
-# Prompt: user@host:cwd$  (see doc/shell.md for the escapes)
-PS1='\u@\h:\w\$ '
-PS2='> '
+if [ -z "$LANG" ] && [ -r /etc/locale.conf ]; then
+    . /etc/locale.conf
+    export LANG
+fi
 
-alias ll='ls -l'
-alias la='ls -la'
-alias ..='cd ..'
+# Every interactive shell reads this, also the ones that aren't login shells
+ENV=/etc/shrc
+export ENV
+. /etc/shrc
 
 umask 022

@@ -93,3 +93,15 @@ int getsockopt(int fd, int level, int name, void *restrict val, socklen_t *restr
 {
     return __sc5(SYS_getsockopt, fd, level, name, val, len);
 }
+
+int getpeereid(int fd, uid_t *uid, gid_t *gid)
+{
+    struct ucred cr;
+    socklen_t len = sizeof cr;
+
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) < 0)
+        return -1;
+    *uid = cr.uid;
+    *gid = cr.gid;
+    return 0;
+}

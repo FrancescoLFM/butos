@@ -96,6 +96,10 @@ int     access(const char *, int);
 int     faccessat(int, const char *, int, int);
 int     unlink(const char *);
 int     unlinkat(int, const char *, int);
+int     linkat(int, const char *, int, const char *, int);
+int     symlinkat(const char *, int, const char *);
+ssize_t readlinkat(int, const char *, char *, size_t);
+int     fchownat(int, const char *, uid_t, gid_t, int);
 int     rmdir(const char *);
 int     link(const char *, const char *);
 int     symlink(const char *, const char *);
@@ -121,6 +125,7 @@ int     ttyname_r(int, char *, size_t);
 char   *ctermid(char *);
 
 int     gethostname(char *, size_t);
+int     getpeereid(int, uid_t *, gid_t *);
 int     sethostname(const char *, size_t);
 int     getdomainname(char *, size_t);
 long    gethostid(void);

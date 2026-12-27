@@ -45,6 +45,17 @@ static force_inline uint32_t inl(uint16_t port)
     return ret;
 }
 
+/* Reads count words in a row */
+static force_inline void insw(uint16_t port, void *dst, uint32_t count)
+{
+    __asm__ __volatile__ (
+        "cld; rep insw"
+        : "+D" (dst), "+c" (count)
+        : "d" (port)
+        : "memory"
+    );
+}
+
 static force_inline void outb(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__ (

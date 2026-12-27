@@ -114,6 +114,9 @@ int main(int argc, char **argv, char **envp)
     CHECK(strstr(buf, "MemFree:") != NULL);
     CHECK(read_file("/proc/uptime", buf, sizeof(buf)) > 0);
     CHECK(buf[0] >= '0' && buf[0] <= '9' && strstr(buf, ".") != NULL);
+    CHECK(read_file("/proc/stat", buf, sizeof(buf)) > 0);
+    CHECK(!strncmp(buf, "cpu  ", 5));
+    CHECK(strstr(buf, "\ncpu0 ") != NULL && strstr(buf, "\nbtime ") != NULL);
     CHECK(read_file("/proc/loadavg", buf, sizeof(buf)) > 0);
     CHECK(strstr(buf, "/") != NULL);
     CHECK(read_file("/proc/mounts", buf, sizeof(buf)) > 0);

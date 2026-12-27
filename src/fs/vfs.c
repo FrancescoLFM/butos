@@ -1,4 +1,5 @@
 #include <fs/vfs.h>
+#include <fs/inotify.h>
 #include <fs/namei.h>
 #include <fs/blk.h>
 #include <drivers/tty.h>
@@ -323,8 +324,10 @@ static ssize_t vf_read(struct file *f, void *buf, size_t n, off_t *pos)
         return -EINVAL;
     vmobj_flush(vp);
     r = vp->ops->read(vp, f, buf, n, *pos);
-    if (r > 0)
+    if (r > 0) {
         *pos += r;
+        inotify_file(f, IN_ACCESS);
+    }
 
     return r;
 }
@@ -356,6 +359,7 @@ static ssize_t vf_write(struct file *f, const void *buf, size_t n, off_t *pos)
     if (r > 0) {
         vmobj_written(vp, (uint32_t) *pos, buf, (size_t) r);
         *pos += r;
+        inotify_file(f, IN_MODIFY);
     }
 
     return r;
@@ -471,6 +475,8 @@ static int vf_truncate(struct file *f, off_t length)
         return -EROFS;
     drop_setid(vp);
     err = vnode_truncate(vp, length);
+    if (!err)
+        inotify_file(f, IN_MODIFY);
 
     return err;
 }
@@ -492,6 +498,7 @@ static int vf_fsync(struct file *f)
 
 static void vf_close(struct file *f)
 {
+    inotify_file(f, (f->flags & O_ACCMODE) == O_RDONLY ? IN_CLOSE_NOWRITE : IN_CLOSE_WRITE);
     if (f->vnode->ops->close != NULL)
         f->vnode->ops->close(f->vnode, f);
 }
@@ -627,6 +634,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
                 return err;
             }
             created = 1;
+            inotify_entry(dir, IN_CREATE, nd.last, 0, 0);
         } else if (flags & O_EXCL) {
             nd_release(&nd);
             return -EEXIST;
@@ -662,9 +670,13 @@ int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
     if (!err && !created && (flags & O_TRUNC) && S_ISREG(vp->mode) && vp->ops->truncate != NULL) {
         drop_setid(vp);
         err = vnode_truncate(vp, 0);
+        if (!err)
+            inotify_vnode(vp, IN_MODIFY, path);
     }
     if (!err)
         err = vfs_open_vnode(vp, flags, path, out);
+    if (!err)
+        inotify_vnode(vp, IN_OPEN, path);
     nd_release(&nd);
 
     return err;
@@ -747,6 +759,10 @@ int vfs_unlink(const char *path)
         err = may_remove(nd.dir, nd.vp);
     if (!err)
         err = nd.dir->ops->unlink(nd.dir, nd.last, nd.vp);
+    if (!err) {
+        inotify_entry(nd.dir, IN_DELETE, nd.last, 0, 0);
+        inotify_unlinked(nd.vp);
+    }
     nd_release(&nd);
 
     return err;
@@ -771,6 +787,8 @@ int vfs_mkdir(const char *path, mode_t mode)
         err = may_add(nd.dir);
     if (!err)
         err = nd.dir->ops->mkdir(nd.dir, nd.last, mode & 07777);
+    if (!err)
+        inotify_entry(nd.dir, IN_CREATE, nd.last, 1, 0);
     nd_release(&nd);
 
     return err;
@@ -795,6 +813,8 @@ int vfs_create_socket(const char *path, mode_t mode, struct vnode **out)
         err = may_add(nd.dir);
     if (!err)
         err = nd.dir->ops->mksock(nd.dir, nd.last, mode & 07777, out);
+    if (!err)
+        inotify_entry(nd.dir, IN_CREATE, nd.last, 0, 0);
     nd_release(&nd);
 
     return err;
@@ -855,6 +875,10 @@ int vfs_rmdir(const char *path)
         err = may_remove(nd.dir, nd.vp);
     if (!err)
         err = nd.dir->ops->rmdir(nd.dir, nd.last, nd.vp);
+    if (!err) {
+        inotify_entry(nd.dir, IN_DELETE, nd.last, 1, 0);
+        inotify_unlinked(nd.vp);
+    }
     nd_release(&nd);
 
     return err;
@@ -935,6 +959,15 @@ int vfs_rename(const char *from, const char *to)
     }
     if (!err && !same)
         err = o.dir->ops->rename(o.dir, o.last, vp, n.dir, n.last, target);
+    if (!err && !same) {
+        uint32_t cookie = inotify_cookie();
+
+        inotify_entry(o.dir, IN_MOVED_FROM, o.last, S_ISDIR(vp->mode), cookie);
+        inotify_entry(n.dir, IN_MOVED_TO, n.last, S_ISDIR(vp->mode), cookie);
+        inotify_vnode(vp, IN_MOVE_SELF, NULL);
+        if (target != NULL && target != vp)
+            inotify_unlinked(target);
+    }
     nd_release(&o);
     nd_release(&n);
 
@@ -968,6 +1001,8 @@ int vfs_truncate(const char *path, off_t length)
     if (!err) {
         drop_setid(vp);
         err = vnode_truncate(vp, length);
+        if (!err)
+            inotify_vnode(vp, IN_MODIFY, path);
     }
     nd_release(&nd);
 
@@ -1008,6 +1043,10 @@ int vfs_link(const char *from, const char *to)
         err = may_add(n.dir);
     if (!err)
         err = n.dir->ops->link(n.dir, n.last, o.vp);
+    if (!err) {
+        inotify_entry(n.dir, IN_CREATE, n.last, 0, 0);
+        inotify_vnode(o.vp, IN_ATTRIB, NULL);
+    }
     nd_release(&o);
     nd_release(&n);
 
@@ -1034,6 +1073,8 @@ int vfs_symlink(const char *target, const char *path)
         err = may_add(nd.dir);
     if (!err)
         err = nd.dir->ops->symlink(nd.dir, nd.last, target);
+    if (!err)
+        inotify_entry(nd.dir, IN_CREATE, nd.last, 0, 0);
     nd_release(&nd);
 
     return err;
@@ -1066,6 +1107,26 @@ int vfs_setattr(const char *path, const struct vattr *va, int follow)
         err = 0;    /* pipe reached through /proc: nothing to store */
     else
         err = vfs_fsetattr(nd.vp, va);
+    if (!err && nd.vp != NULL)
+        inotify_vnode(nd.vp, IN_ATTRIB, path);
+    nd_release(&nd);
+
+    return err;
+}
+
+int vfs_watch(struct file *instance, const char *path, uint32_t mask)
+{
+    struct nameidata nd;
+    int err = namei(path, (mask & IN_DONT_FOLLOW) ? 0 : NI_FOLLOW, &nd);
+
+    if (err)
+        return err;
+    if (nd.vp == NULL)
+        err = -EINVAL;
+    else
+        err = vfs_permission(nd.vp, R_OK);
+    if (!err)
+        err = inotify_watch_vnode(instance, nd.vp, mask);
     nd_release(&nd);
 
     return err;
@@ -1304,12 +1365,13 @@ int vfs_umount(const char *target)
         return -EBUSY;
     /* Busy while anything but the mount itself holds a vnode of it */
     for (struct vnode *vp = vall; vp != NULL; vp = vp->all_next)
-        if (vp->mnt == m && (vp != m->root || vp->refcount > 1))
+        if (vp->mnt == m && vp->refcount > inotify_refs(vp) + (vp == m->root))
             return -EBUSY;
     for (struct mount *sub = mount_list; sub != NULL; sub = sub->next)
         if (sub->covered != NULL && sub->covered->mnt == m)
             return -EBUSY;
 
+    inotify_unmount(m);
     if (m->ops != NULL && m->ops->sync != NULL)
         m->ops->sync(m);
     vnode_put(m->root);

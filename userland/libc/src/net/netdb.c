@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../internal/lock.h"
 #include "resolv.h"
 
 int h_errno;
@@ -92,7 +93,10 @@ static const struct { int type, proto; const char *name; } types[] = {
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
-/* Port of a service (network order) for one of the types above: -1 if it has none */
+/* Port of a service (network order) for one of the types above ("": any): -1 if it has none */
+/* getservbyname returns the same structure every time, but getaddrinfo must work in many threads */
+static volatile int services_lock;
+
 static int service_port(const char *service, const char *proto, int flags)
 {
     struct servent *s;
@@ -108,8 +112,11 @@ static int service_port(const char *service, const char *proto, int flags)
     }
     if ((flags & AI_NUMERICSERV) || !proto)
         return -1;
-    s = getservbyname(service, proto);
-    return s ? s->s_port : -1;
+    LOCK(&services_lock);
+    s = getservbyname(service, *proto ? proto : NULL);
+    v = s ? s->s_port : -1;
+    UNLOCK(&services_lock);
+    return (int) v;
 }
 
 int getaddrinfo(const char *restrict node, const char *restrict service, const struct addrinfo *restrict hints,
@@ -138,7 +145,7 @@ int getaddrinfo(const char *restrict node, const char *restrict service, const s
         if (hints->ai_flags & AI_NUMERICHOST)
             return EAI_NONAME;
         /* Don't bother the DNS for a service that doesn't exist */
-        if (service && !isdigit((unsigned char) *service) && !getservbyname(service, NULL))
+        if (service && !isdigit((unsigned char) *service) && service_port(service, "", 0) < 0)
             return EAI_SERVICE;
         naddrs = __name_to_addrs(node, addrs, __ADDRS_MAX, canon);
         if (naddrs < 0)
@@ -226,9 +233,11 @@ int getnameinfo(const struct sockaddr *restrict sa, socklen_t len, char *restric
         snprintf(port, sizeof port, "%d", ntohs(sin->sin_port));
         text = port;
         if (!(flags & NI_NUMERICSERV)) {
+            LOCK(&services_lock);
             s = getservbyport(sin->sin_port, flags & NI_DGRAM ? "udp" : "tcp");
-            if (s)
-                text = s->s_name;
+            if (s && strlcpy(name, s->s_name, sizeof name) < sizeof name)
+                text = name;
+            UNLOCK(&services_lock);
         }
         if (strlcpy(serv, text, servlen) >= servlen)
             return EAI_OVERFLOW;

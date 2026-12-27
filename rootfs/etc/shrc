@@ -1,0 +1,9 @@
+# /etc/shrc: read by interactive shells ($ENV, set by /etc/profile).
+
+# Prompt: user@host:cwd$  (see doc/shell.md for the escapes)
+PS1='\u@\h:\w\$ '
+PS2='> '
+
+alias ll='ls -l'
+alias la='ls -la'
+alias ..='cd ..'

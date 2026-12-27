@@ -20,6 +20,7 @@ typedef unsigned int        __b_socklen_t;
 #define SOCK_STREAM     1
 #define SOCK_DGRAM      2
 #define SOCK_RAW        3
+#define SOCK_SEQPACKET  5       /* not implemented */
 #define SOCK_TYPE_MASK  0xF
 #define SOCK_NONBLOCK   04000
 #define SOCK_CLOEXEC    02000000
@@ -57,6 +58,7 @@ typedef unsigned int        __b_socklen_t;
 #define SO_OOBINLINE    10
 #define SO_LINGER       13
 #define SO_REUSEPORT    15
+#define SO_PEERCRED     17      /* struct ucred, AF_UNIX streams and pairs */
 #define SO_RCVLOWAT     18
 #define SO_SNDLOWAT     19
 #define SO_RCVTIMEO     20      /* struct timeval */
@@ -65,6 +67,13 @@ typedef unsigned int        __b_socklen_t;
 #define SO_ACCEPTCONN   30
 #define SO_PROTOCOL     38
 #define SO_DOMAIN       39
+
+/* Who called connect, listen or socketpair on the other side. Not connected: 0, -1, -1 */
+struct ucred {
+    __b_pid_t pid;
+    __b_uid_t uid;              /* effective ids */
+    __b_gid_t gid;
+};
 
 struct linger {
     int l_onoff;

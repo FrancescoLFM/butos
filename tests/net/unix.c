@@ -234,6 +234,49 @@ static void test_dgram(void)
     close(sv[1]);
 }
 
+/* Who is on the other side */
+static void test_cred(void)
+{
+    struct sockaddr_un sa = { .sun_family = AF_UNIX, .sun_path = "\0cred" };
+    struct ucred cr;
+    socklen_t len = sizeof(cr);
+    int l = socket(AF_UNIX, SOCK_STREAM, 0), c, s, st, sv[2];
+    uid_t uid;
+    gid_t gid;
+    pid_t pid;
+    char ch;
+
+    CHECK_EQ(getsockopt(l, SOL_SOCKET, SO_PEERCRED, &cr, &len), 0);
+    CHECK(cr.pid == 0 && cr.uid == (uid_t) -1 && cr.gid == (gid_t) -1);
+    CHECK_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv), 0);
+    CHECK_EQ(getsockopt(sv[1], SOL_SOCKET, SO_PEERCRED, &cr, &len), 0);
+    CHECK(len == sizeof(cr) && cr.pid == getpid() && cr.uid == getuid() && cr.gid == getgid());
+    close(sv[0]);
+    close(sv[1]);
+    CHECK_EQ(bind(l, (struct sockaddr *) &sa, 7), 0);
+    CHECK_EQ(listen(l, 1), 0);
+    pid = fork();
+    if (pid == 0) {
+        c = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (setgid(1235) || setuid(1234) || connect(c, (struct sockaddr *) &sa, 7))
+            _exit(1);
+        if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &len) || cr.pid != getppid() || cr.uid != 0)
+            _exit(2);
+        _exit(read(c, &ch, 1) != 1);
+    }
+    s = accept(l, NULL, NULL);
+    CHECK(s >= 0);
+    CHECK_EQ(getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cr, &len), 0);
+    CHECK(cr.pid == pid && cr.uid == 1234 && cr.gid == 1235);
+    CHECK_EQ(getpeereid(s, &uid, &gid), 0);
+    CHECK(uid == 1234 && gid == 1235);
+    CHECK_EQ(write(s, "x", 1), 1);
+    CHECK_EQ(waitpid(pid, &st, 0), pid);
+    CHECK_EQ(st, 0);
+    close(s);
+    close(l);
+}
+
 static void test_errors(void)
 {
     int *volatile bad = (int *) 16;     /* unmapped; volatile: hidden from the compiler */
@@ -262,6 +305,7 @@ int main(void)
     test_pair();
     test_named();
     test_dgram();
+    test_cred();
     test_errors();
     return 0;
 }
