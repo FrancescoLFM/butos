@@ -1,0 +1,6 @@
+version=8.24.0
+url=https://curl.se/download/curl-$version.tar.xz
+sha256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
+deps="openssl zlib"
+configure="--with-openssl --without-libpsl --without-brotli --without-zstd --without-nghttp2 --without-libidn2 --disable-ldap --disable-manual --disable-docs --disable-ftp --disable-telnet --disable-tftp --disable-dict --disable-gopher --disable-rtsp --disable-smb --disable-smtp --disable-pop3 --disable-imap --disable-mqtt --with-ca-bundle=/etc/ssl/cert.pem"
+image() { ship /usr/bin/curl; }

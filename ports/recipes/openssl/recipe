@@ -1,0 +1,14 @@
+version=3.5.10
+url=https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz
+sha256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+# What programs of the desktop use: TLS and the usual algorithms
+build() {
+    ./Configure linux-generic32 --prefix=/usr --openssldir=/etc/ssl --libdir=lib shared no-tests no-docs no-asm \
+        no-engine no-module no-async no-afalgeng no-dso no-ui-console no-quic no-sctp no-ssl3 no-idea no-md2 no-mdc2 \
+        no-rc5 no-camellia no-aria no-seed no-sm2 no-sm3 no-sm4 no-gost no-whirlpool no-cmp no-cms no-ts no-ct \
+        no-srp no-psk no-ml-dsa no-slh-dsa \
+        CC="$B/bin/butos-cc" AR=${CROSS}ar RANLIB=${CROSS}ranlib CFLAGS="-Os"
+    make -j"$JOBS" build_sw
+}
+install() { make install_sw DESTDIR="$PKG"; }
+image() { ship /usr/bin/openssl; }

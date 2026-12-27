@@ -1,0 +1,6 @@
+version=2.10.5
+url=https://download.gnome.org/sources/gtksourceview/2.10/gtksourceview-$version.tar.bz2
+sha256=c585773743b1df8a04b1be7f7d90eecdf22681490d6810be54c81a7ae152191e
+deps="gtk2 libxml2 intltool"
+configure="--disable-gtk-doc --disable-glade-catalog"
+image() { ship /usr/share/gtksourceview-2.0; }

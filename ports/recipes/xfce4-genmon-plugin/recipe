@@ -1,0 +1,8 @@
+version=3.4.0
+url=https://archive.xfce.org/src/panel-plugins/xfce4-genmon-plugin/3.4/xfce4-genmon-plugin-$version.tar.bz2
+sha256=b0a5337b49c85623dc89f3c9e47c7374b1d466af2418033d2d6dfc57a9790387
+deps="xfce4-panel"
+configure="--disable-debug"
+# It crashed as long as it had no command
+prepare() { sed -i.old 's/g_strdup_printf (acToolTips, /g_strdup_printf (/' panel-plugin/main.c; }
+image() { ship_all; }

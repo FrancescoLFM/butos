@@ -1,0 +1,8 @@
+version=4.12.1
+url=https://archive.xfce.org/src/apps/orage/4.12/orage-$version.tar.bz2
+sha256=3cf9aa441ae83c8688865f82217025cdf3ebaa152cce4571777b8c2aa8dd9062
+deps="libnotify dbus-glib xfce4-panel"
+configure="--disable-debug"
+prepare() { sed -i.old '/#include "functions.h"/a\
+gboolean orage_copy_file(gchar *, gchar *);' src/interface.c; }
+image() { ship_all; }

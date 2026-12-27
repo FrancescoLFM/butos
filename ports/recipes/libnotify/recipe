@@ -1,0 +1,6 @@
+version=0.7.7
+url=https://download.gnome.org/sources/libnotify/0.7/libnotify-$version.tar.xz
+sha256=9cb4ce315b2655860c524d46b56010874214ec27e854086c1a1d0260137efc04
+deps="gtk2"
+configure="--disable-tests --disable-introspection --disable-gtk-doc"
+image() { ship /usr/bin/notify-send; }

@@ -1,0 +1,11 @@
+version=1.0.8
+url=https://sourceware.org/pub/bzip2/bzip2-$version.tar.gz
+sha256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+build() { make -j"$JOBS" CC="$B/bin/butos-cc" AR=${CROSS}ar RANLIB=${CROSS}ranlib bzip2 bzip2recover; }
+install() {
+    mkdir -p "$PKG/usr/bin"
+    cp bzip2 bzip2recover "$PKG/usr/bin/"
+    ln -s bzip2 "$PKG/usr/bin/bunzip2"
+    ln -s bzip2 "$PKG/usr/bin/bzcat"
+}
+image() { ship /usr/bin/bzip2 /usr/bin/bunzip2 /usr/bin/bzcat; }

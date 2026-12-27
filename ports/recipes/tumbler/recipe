@@ -1,0 +1,6 @@
+version=0.1.33
+url=https://archive.xfce.org/src/xfce/tumbler/0.1/tumbler-$version.tar.bz2
+sha256=e02cc1ef2927e0987f4da5113340d411355c9785ecb7cf114429407a3497a679
+deps="dbus-glib gdk-pixbuf freetype libjpeg libpng"
+configure="--disable-debug"
+image() { ship_all; }

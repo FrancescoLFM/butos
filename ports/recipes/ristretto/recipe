@@ -1,0 +1,6 @@
+version=0.8.5
+url=https://archive.xfce.org/src/apps/ristretto/0.8/ristretto-$version.tar.bz2
+sha256=7f4805baca9ea77372cbd21b19673e22390bbc7a336ca1ac1a4aaecfbfc79f60
+deps="libxfce4ui libexif tumbler"
+configure="--disable-debug"
+image() { ship_all; }

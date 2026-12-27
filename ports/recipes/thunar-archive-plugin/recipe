@@ -1,0 +1,6 @@
+version=0.3.1
+url=https://archive.xfce.org/src/thunar-plugins/thunar-archive-plugin/0.3/thunar-archive-plugin-$version.tar.bz2
+sha256=9ad559b0c11308f6897ad56604e5a06dc8f369f649eb20120b2d3018ef5da54c
+deps="thunar"
+configure="--disable-debug"
+image() { ship_all; }

@@ -12,3 +12,4 @@
 4755 root root /usr/bin/sudo
 4755 root root /usr/bin/passwd
 4755 root root /bin/ping
+4755 root root ?/usr/bin/xscreensaver

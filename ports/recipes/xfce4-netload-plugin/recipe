@@ -1,0 +1,9 @@
+# It reads /proc as on Linux
+version=1.2.4
+url=https://archive.xfce.org/src/panel-plugins/xfce4-netload-plugin/1.2/xfce4-netload-plugin-$version.tar.bz2
+sha256=fface918822c012d806717116566e54947ad7613b9290b45a18e2d5ffb8730d3
+deps="xfce4-panel"
+configure="--disable-debug"
+CFLAGS="-O2 -D__linux__"
+prepare() { sed -i.old '/sysctl.h/d' panel-plugin/os.h; }
+image() { ship_all; }
