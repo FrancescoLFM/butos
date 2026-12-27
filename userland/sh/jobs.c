@@ -494,6 +494,8 @@ int job_bg(struct job *j)
    signal interrupts it with status 128 + signal */
 static int wait_job_interruptible(struct job *j)
 {
+    extern int last_trapped_signal;
+
     for (;;) {
         int busy = 0;
 
@@ -506,16 +508,11 @@ static int wait_job_interruptible(struct job *j)
         }
         if (!busy)
             break;
-        if (wait_one(1) < 0) {
-            if (errno == EINTR) {
-                extern int last_trapped_signal;
-
-                if (pending_signals && last_trapped_signal > 0)
-                    return 128 + last_trapped_signal;
-                continue;
-            }
+        /* Not only after EINTR: the signal may come together with the end of another child */
+        if (pending_signals && last_trapped_signal > 0)
+            return 128 + last_trapped_signal;
+        if (wait_one(1) < 0 && errno != EINTR)
             break;
-        }
     }
     return -1;
 }
