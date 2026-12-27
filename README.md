@@ -102,3 +102,14 @@ PROG = name
 include ../../mk/prog.mk
 ```
 and it is built and installed into the image automatically (`doc/libc.md`).
+
+## License
+
+Butos, its book and its mascot are under the [MIT license](LICENSE). What other people wrote keeps its own:
+
+| What | License |
+|---|---|
+| TinyCC (`ports/tinycc/src`, and the patches next to it) | LGPL 2.1 |
+| Mbed TLS (`ports/mbedtls/src`) | Apache 2.0, or GPL 2.0 or later |
+| Mozilla's certificate authorities (`rootfs/etc/ssl/cert.pem`) | MPL 2.0 |
+| Programs built by `ports/port` (X, GTK, Xfce...), and the patches in `ports/recipes/` | that of each program; their sources aren't in the repository |
