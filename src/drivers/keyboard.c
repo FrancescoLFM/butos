@@ -1,15 +1,9 @@
-#include <arch/idt.h>
 #include <libs/string.h>
 #include <drivers/keyboard.h>
 #include <drivers/console.h>
-#include <include/asm.h>
-#include <include/trigger.h>
+#include <drivers/input/input.h>
+#include <drivers/input/ps2.h>
 #include <drivers/keymaps.h>
-
-#define EXTENDED_SCANCODE         0xE0
-#define RELEASED(SCAN)            ((SCAN) | RELEASED_KEY)
-#define UNRELEASED(SCAN)          ((SCAN) & ~RELEASED_KEY)
-
 
 #ifndef KEYMAP_DEFAULT
 #define KEYMAP_DEFAULT  "it"
@@ -21,8 +15,7 @@ static const struct keymap *current_keymap = &keymaps[0];
 static int shift_held = 0;      /* bit 0 left shift, bit 1 right shift */
 static int altgr_held = 0;
 static int caps_lock = 0;
-trigger_t extended = 0;
-/* Either control key is held: letters become control characters (Ctrl+D is 0x04) */
+/* Either control key is held (bits as above): letters become control characters (Ctrl+D is 0x04) */
 static int control_held = 0;
 /* Left Alt: the key is sent after an ESC */
 static int alt_held = 0;
@@ -67,95 +60,185 @@ static void send(const char *seq)
         console_input(*seq++);
 }
 
-/* Function keys of the keyboard (not extended): F1-F12 as xterm sequences */
-static const char *function_key(uint8_t scan)
+/* What the terminal gets for the keys that aren't in the layout: xterm sequences */
+static const char *key_sequence(unsigned code)
 {
-    switch (scan) {
-    case 0x3B: return "\033OP";
-    case 0x3C: return "\033OQ";
-    case 0x3D: return "\033OR";
-    case 0x3E: return "\033OS";
-    case 0x3F: return "\033[15~";
-    case 0x40: return "\033[17~";
-    case 0x41: return "\033[18~";
-    case 0x42: return "\033[19~";
-    case 0x43: return "\033[20~";
-    case 0x44: return "\033[21~";
-    case 0x57: return "\033[23~";
-    case 0x58: return "\033[24~";
-    default:   return NULL;
+    switch (code) {
+    case KEY_F1:        return "\033OP";
+    case KEY_F2:        return "\033OQ";
+    case KEY_F3:        return "\033OR";
+    case KEY_F4:        return "\033OS";
+    case KEY_F5:        return "\033[15~";
+    case KEY_F6:        return "\033[17~";
+    case KEY_F7:        return "\033[18~";
+    case KEY_F8:        return "\033[19~";
+    case KEY_F9:        return "\033[20~";
+    case KEY_F10:       return "\033[21~";
+    case KEY_F11:       return "\033[23~";
+    case KEY_F12:       return "\033[24~";
+    case KEY_UP:        return "\033[A";
+    case KEY_DOWN:      return "\033[B";
+    case KEY_RIGHT:     return "\033[C";
+    case KEY_LEFT:      return "\033[D";
+    case KEY_HOME:      return "\033[H";
+    case KEY_END:       return "\033[F";
+    case KEY_INSERT:    return "\033[2~";
+    case KEY_DELETE:    return "\033[3~";
+    case KEY_PAGEUP:    return "\033[5~";
+    case KEY_PAGEDOWN:  return "\033[6~";
+    case KEY_KPENTER:   return "\r";
+    case KEY_KPSLASH:   return "/";
+    default:            return NULL;
     }
 }
 
-/* Extended navigation keys as VT100 / xterm sequences */
-static const char *extended_key(uint8_t scan)
+/* ---- PS/2 keyboard: scan codes, set 1 ---- */
+
+#define EXTENDED_SCANCODE   0xE0
+#define PAUSE_SCANCODE      0xE1    /* E1 1D 45, then E1 9D C5 at once */
+#define RELEASED_KEY        BIT(7)
+
+/* Codes of the extended keys; the others have the number of their scan code */
+static const uint8_t extended_codes[128] = {
+    [0x1C] = KEY_KPENTER, [0x1D] = KEY_RIGHTCTRL, [0x20] = KEY_MUTE, [0x2E] = KEY_VOLUMEDOWN,
+    [0x30] = KEY_VOLUMEUP, [0x35] = KEY_KPSLASH, [0x37] = KEY_SYSRQ, [0x38] = KEY_RIGHTALT,
+    [0x46] = KEY_PAUSE, [0x47] = KEY_HOME, [0x48] = KEY_UP, [0x49] = KEY_PAGEUP, [0x4B] = KEY_LEFT,
+    [0x4D] = KEY_RIGHT, [0x4F] = KEY_END, [0x50] = KEY_DOWN, [0x51] = KEY_PAGEDOWN,
+    [0x52] = KEY_INSERT, [0x53] = KEY_DELETE, [0x5B] = KEY_LEFTMETA, [0x5C] = KEY_RIGHTMETA,
+    [0x5D] = KEY_COMPOSE, [0x5E] = KEY_POWER,
+};
+
+static void set_leds(struct input_dev *dev)
 {
-    switch (scan) {
-    case UP_ARROW_KEY:      return "\033[A";
-    case DOWN_ARROW_KEY:    return "\033[B";
-    case RIGHT_ARROW_KEY:   return "\033[C";
-    case LEFT_ARROW_KEY:    return "\033[D";
-    case HOME_KEY:          return "\033[H";
-    case END_KEY:           return "\033[F";
-    case INSERT_KEY:        return "\033[2~";
-    case DELETE_KEY:        return "\033[3~";
-    case PAGE_UP_KEY:       return "\033[5~";
-    case PAGE_DOWN_KEY:     return "\033[6~";
-    case KEYPAD_ENTER_KEY:  return "\r";
-    case KEYPAD_SLASH_KEY:  return "/";
-    default:                return NULL;
-    }
+    /* The keyboard has them in another order */
+    uint8_t leds = 0;
+
+    if (dev->led_on & BIT(LED_SCROLLL))
+        leds |= BIT(0);
+    if (dev->led_on & BIT(LED_NUML))
+        leds |= BIT(1);
+    if (dev->led_on & BIT(LED_CAPSL))
+        leds |= BIT(2);
+    if (!ps2_keyboard_write(0xED))
+        ps2_keyboard_write(leds);
 }
 
-static
-uint16_t keyboard_get_scancode()
-{
-    uint8_t scan = 0;
+static struct input_dev ps2_keyboard = {
+    .name = "PS/2 keyboard",
+    .phys = "isa0060/serio0/input0",
+    .all = &input_keyboard,
+    .id = { .bustype = BUS_I8042, .vendor = 1, .product = 1 },
+    .set_leds = set_leds,
+};
 
-    scan = inb(KEYBOARD_DATA_PORT);
-    io_delay();
-    
-    return scan;
-}
-
-/* Tracks the modifiers, press and release */
-static
-void keyboard_modifier(uint8_t scan, int ext)
+void keyboard_scancode(uint8_t scan)
 {
+    static uint8_t pause_bytes, extended;
     int pressed = !(scan & RELEASED_KEY);
-    int bit;
+    unsigned code = scan & (uint8_t) ~RELEASED_KEY;
 
-    scan = UNRELEASED(scan);
-    if (!ext) switch (scan) {
-        case LEFT_SHIFT_KEY:
-        case RIGHT_SHIFT_KEY:
-            bit = scan == LEFT_SHIFT_KEY ? 1 : 2;
-            shift_held = pressed ? (shift_held | bit) : (shift_held & ~bit);
-            break;
-
-        case CAPS_LOCK_KEY:
-            if (pressed)
-                caps_lock ^= 1;
-            break;
-
-        case LEFT_CONTROL_KEY:
-            control_held = pressed;
-            break;
-    } else switch (scan) {
-        case ALTGR_KEY:
-            altgr_held = pressed;
-            break;
-
-        case RIGHT_CONTROL_KEY:
-            control_held = pressed;
-            break;
+    if (scan == PAUSE_SCANCODE) {
+        pause_bytes = 2;
+    } else if (pause_bytes > 0) {
+        if (--pause_bytes == 0)
+            keyboard_key(&ps2_keyboard, KEY_PAUSE, pressed);
+    } else if (scan == EXTENDED_SCANCODE) {
+        extended = 1;
+    } else {
+        if (extended)
+            code = extended_codes[code];
+        extended = 0;
+        if (code != 0)
+            keyboard_key(&ps2_keyboard, code, pressed);
     }
 }
 
-static
-uint8_t keyboard_read_character(uint8_t scan)
+/* ---- every keyboard ---- */
+
+void keyboard_describe(struct input_dev *dev)
 {
-    if (scan & RELEASED_KEY)
+    input_set_bit(dev->ev, EV_KEY);
+    input_set_bit(dev->ev, EV_LED);
+    input_set_bit(dev->ev, EV_REP);
+    for (unsigned code = KEY_ESC; code <= KEY_F12; code++)
+        if (code != KEY_KPDOT + 1)
+            input_set_bit(dev->key, code);
+    for (size_t i = 0; i < ARR_SIZE(extended_codes); i++)
+        if (extended_codes[i])
+            input_set_bit(dev->key, extended_codes[i]);
+    input_set_bit(dev->led, LED_NUML);
+    input_set_bit(dev->led, LED_CAPSL);
+    input_set_bit(dev->led, LED_SCROLLL);
+}
+
+/* Whether the layout is for a keyboard that swaps the two keys (see "it-mac") */
+static int swapped_iso_keys(void)
+{
+    size_t n = strlen(current_keymap->name);
+
+    return n > 4 && !strcmp(current_keymap->name + n - 4, "-mac");
+}
+
+static void report_key(struct input_dev *dev, unsigned code, int pressed)
+{
+    if (swapped_iso_keys()) {
+        if (code == KEY_GRAVE)
+            code = KEY_102ND;
+        else if (code == KEY_102ND)
+            code = KEY_GRAVE;
+    }
+    if (!input_test_bit(dev->key, code))
+        return;
+    input_key(dev, code, pressed);
+    input_sync(dev);
+}
+
+/* ---- console ---- */
+
+static void hold(int *held, int bit, int pressed)
+{
+    *held = pressed ? *held | bit : *held & ~bit;
+}
+
+/* Keeps track of the modifiers. 1 if the key is one */
+static int modifier(unsigned code, int pressed)
+{
+    static int caps_down;
+
+    switch (code) {
+    case KEY_LEFTSHIFT:
+        hold(&shift_held, 1, pressed);
+        return 1;
+    case KEY_RIGHTSHIFT:
+        hold(&shift_held, 2, pressed);
+        return 1;
+    case KEY_LEFTCTRL:
+        hold(&control_held, 1, pressed);
+        return 1;
+    case KEY_RIGHTCTRL:
+        hold(&control_held, 2, pressed);
+        return 1;
+    case KEY_LEFTALT:
+        alt_held = pressed;
+        return 1;
+    case KEY_RIGHTALT:
+        altgr_held = pressed;
+        return 1;
+    case KEY_CAPSLOCK:
+        /* Once, however long it is held */
+        if (pressed && !caps_down)
+            caps_lock ^= 1;
+        caps_down = pressed;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* The tables of a layout are indexed by scan code, which up to KEY_F12 is the key code */
+static uint8_t keyboard_read_character(unsigned scan)
+{
+    if (scan > KEY_F12)
         return 0;
     if (altgr_held) {
         /* AltGr+Shift has its own level (AltGr+Shift+è is '{' on the Italian
@@ -183,44 +266,24 @@ static int control_char(uint8_t c)
     return -1;
 }
 
-static void keyboard_handler(struct trapframe *regs)
+void keyboard_key(struct input_dev *dev, unsigned code, int pressed)
 {
-    uint8_t scan, key;
     const char *seq;
-    int ext, c;
+    int c;
 
-    (void) regs;    /* needed for irq */
-
-    ext = trigger_is_set(&extended);
-    scan = keyboard_get_scancode();
-    if (scan == EXTENDED_SCANCODE) {
-        trigger_set(&extended);
+    report_key(dev, code, pressed);
+    if (modifier(code, pressed))
         return;
-    }
-    key = UNRELEASED(scan);
-    if ((!ext && (key == LEFT_SHIFT_KEY || key == RIGHT_SHIFT_KEY || key == CAPS_LOCK_KEY ||
-                  key == LEFT_CONTROL_KEY || key == ALT_KEY)) ||
-        (ext && (key == RIGHT_CONTROL_KEY || key == ALTGR_KEY))) {
-        if (!ext && key == ALT_KEY)
-            alt_held = !(scan & RELEASED_KEY);
-        keyboard_modifier(scan, ext);
+    /* A program may have the keyboard for itself (EVIOCGRAB) */
+    if (!pressed || dev->grab != NULL || input_keyboard.grab != NULL)
         return;
-    }
-    if (scan & RELEASED_KEY)
-        return;
-    if (ext) {
-        seq = extended_key(key);
-        if (seq != NULL)
-            send(seq);
-        return;
-    }
-    seq = function_key(key);
+    seq = key_sequence(code);
     if (seq != NULL) {
         send(seq);
         return;
     }
 
-    c = keyboard_read_character(scan);
+    c = keyboard_read_character(code);
     if (c == '\b')
         c = 0x7F;               /* Backspace sends DEL, like every terminal */
     if (control_held && c != 0) {
@@ -245,16 +308,13 @@ static void keyboard_handler(struct trapframe *regs)
     console_input((char) c);
 }
 
-/**
- * Sets the irq for the keyboard to work
- */
 void keyboard_start(void)
 {
+    input_init();
     keyboard_set_layout(KEYMAP_DEFAULT);
-    /* Drop whatever the controller buffered during boot */
-    while (inb(KEYBOARD_STATUS_REGISTER) & OUTPUT_BUFFER_STATUS)
-        inb(KEYBOARD_DATA_PORT);
-    irq_set_handler(1, keyboard_handler);
+    if (!ps2_present())
+        return;
+    keyboard_describe(&ps2_keyboard);
+    input_register(&ps2_keyboard);
+    ps2_init();
 }
-
-/* implement a function to deactivate the keyboard */

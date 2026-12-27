@@ -3,6 +3,7 @@
 #include <fs/blk.h>
 #include <drivers/pty.h>
 #include <drivers/video/fb.h>
+#include <drivers/input/input.h>
 #include <drivers/tty.h>
 #include <arch/pit.h>
 #include <arch/panic.h>
@@ -15,18 +16,20 @@
 #include <butos/ioctl.h>
 #include <butos/poll.h>
 
-#define DEVFS_MAX   (20 + BLK_MAX)
+#define DEVFS_MAX   (20 + INPUT_DEVS_MAX + BLK_MAX)
 #define ROOT_INO    1
 /* /dev/pts/<n>, there is no struct dev_node for them */
 #define PTS_INO     1000
 #define VIDEO_GID   44      /* "video" in /etc/group */
+#define INPUT_GID   45      /* "input" */
 
 enum dev_kind {
     DEV_NULL, DEV_ZERO, DEV_FULL, DEV_RANDOM, DEV_CONSOLE, DEV_TTY, DEV_TTYS0, DEV_BLOCK, DEV_LINK, DEV_PTMX, DEV_PTS, DEV_FB,
+    DEV_DIR, DEV_INPUT, DEV_KEYBOARD, DEV_MOUSE,
 };
 
 struct dev_node {
-    char name[8];
+    char name[12];
     enum dev_kind kind;
     mode_t mode;
     uid_t uid;
@@ -34,6 +37,7 @@ struct dev_node {
     uint32_t rdev;
     const char *link;
     struct blk_device *blk;
+    struct dev_node *dir;   /* directory it is in, NULL for /dev */
 };
 
 static struct dev_node nodes[DEVFS_MAX];
@@ -59,8 +63,24 @@ static struct dev_node *add_node(const char *name, enum dev_kind kind, mode_t mo
     return n;
 }
 
+static void input_node(struct dev_node *dir, const char *name, enum dev_kind kind, uint32_t minor)
+{
+    struct dev_node *n = add_node(name, kind, S_IFCHR | 0660, (13 << 8) | minor, NULL, NULL);
+
+    n->gid = INPUT_GID;
+    n->dir = dir;
+}
+
+/* Input devices come and go */
+static int node_exists(const struct dev_node *n)
+{
+    return n->kind != DEV_INPUT || input_exists((int) (n->rdev & 0xFF) - 64);
+}
+
 static void build_nodes(void)
 {
+    struct dev_node *dir;
+
     nnodes = 0;
     add_node("null", DEV_NULL, S_IFCHR | 0666, (1 << 8) | 3, NULL, NULL);
     add_node("zero", DEV_ZERO, S_IFCHR | 0666, (1 << 8) | 5, NULL, NULL);
@@ -74,6 +94,16 @@ static void build_nodes(void)
     add_node("pts", DEV_PTS, S_IFDIR | 0755, 0, NULL, NULL);
     if (fb_device() != NULL)
         add_node("fb0", DEV_FB, S_IFCHR | 0660, (29 << 8) | 0, NULL, NULL)->gid = VIDEO_GID;
+    dir = add_node("input", DEV_DIR, S_IFDIR | 0755, 0, NULL, NULL);
+    input_node(dir, "keyboard", DEV_KEYBOARD, 32);
+    input_node(dir, "mouse", DEV_MOUSE, 33);
+    /* All that there may be: see node_exists */
+    for (int i = 0; i < INPUT_DEVS_MAX; i++) {
+        char name[8];
+
+        ksnprintf(name, sizeof(name), "event%d", i);
+        input_node(dir, name, DEV_INPUT, 64 + (uint32_t) i);
+    }
     for (int i = 0; i < blk_count(); i++) {
         struct blk_device *b = blk_at(i);
 
@@ -274,8 +304,12 @@ static int devfs_lookup(struct vnode *dir, const char *name, struct vnode **out)
 {
     if (is_pts_dir(dir))
         return pts_lookup(dir, name, out);
+    if (dir->priv != NULL && !strcmp(name, "..")) {
+        *out = vnode_get(dir->mnt->root);
+        return 0;
+    }
     for (size_t i = 0; i < nnodes; i++)
-        if (!strcmp(nodes[i].name, name))
+        if (nodes[i].dir == dir->priv && !strcmp(nodes[i].name, name) && node_exists(&nodes[i]))
             return node_vnode(dir->mnt, i, out);
 
     return -ENOENT;
@@ -295,7 +329,8 @@ static int devfs_readdir(struct vnode *dir, off_t *pos, filldir_t fill, void *ct
         return 0;
     }
     for (size_t i = (size_t) (*pos - 2); i < nnodes; i++) {
-        if (fill(ctx, nodes[i].name, (uint32_t) i + 2, mode_to_dtype(nodes[i].mode), (off_t) i + 3))
+        if (nodes[i].dir == dir->priv && node_exists(&nodes[i]) &&
+            fill(ctx, nodes[i].name, (uint32_t) i + 2, mode_to_dtype(nodes[i].mode), (off_t) i + 3))
             break;
         *pos = (off_t) i + 3;
     }
@@ -387,6 +422,12 @@ static int devfs_open(struct vnode *vp, struct file *f)
         return pty_open_master(f);
     case DEV_FB:
         return fb_open(f);
+    case DEV_INPUT:
+        return input_open((int) (n->rdev & 0xFF) - 64, f);
+    case DEV_KEYBOARD:
+        return input_open_dev(&input_keyboard, f);
+    case DEV_MOUSE:
+        return input_open_dev(&input_mouse, f);
     case DEV_BLOCK:
         f->ops = &blk_ops;
         f->priv = n->blk;

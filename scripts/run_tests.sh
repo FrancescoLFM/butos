@@ -16,6 +16,9 @@
 # server, "cat" behind 10.0.2.100 port 7. (restrict=on would close the network
 # to the outside, but also keep the gateway and the DNS out of DHCP.)
 #
+# While it runs, the QEMU monitor keeps moving the mouse and pressing Scroll
+# Lock (nothing else looks at it) for tests/kernel/input.
+#
 # Environment: ROOT_LBA (from layout.mk, required), TIMEOUT (seconds, 300),
 # BOOTS (boots to run, 2: the second one checks what the first one wrote),
 # VGA (video card, std: cirrus, vmware, virtio... go through the VESA driver).
@@ -53,15 +56,23 @@ status=0
 boot=1
 : > "$LOG"
 
+input_events() {
+    while :; do
+        echo 'mouse_move 5 3'
+        echo 'sendkey scroll_lock'
+        sleep 0.5
+    done
+}
+
 while [ $boot -le "$BOOTS" ]; do
     printf '\033[93m[TEST] Avvio %d di %d\033[0m\n' "$boot" "$BOOTS"
     out=$ROOT/build/test.boot$boot.log
     : > "$out"
-    qemu-system-x86_64 -cpu qemu64,+rdrand -display none -vga "$VGA" -serial "file:$out" -no-reboot \
+    input_events 2>/dev/null | exec qemu-system-x86_64 -monitor stdio -cpu qemu64,+rdrand -display none -vga "$VGA" -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -device piix3-ide,id=ide -drive id=disk,file="$IMG",format=raw,if=none \
         -device ide-hd,drive=disk,bus=ide.0 -m 512M \
-        -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 &
+        -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 > /dev/null &
     qpid=$!
     elapsed=0
     while kill -0 $qpid 2>/dev/null; do
