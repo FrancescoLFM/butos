@@ -323,9 +323,9 @@ void tty_input(struct tty *t, char ch)
 
 /* ---- job control ---- */
 
-static int sig_ignored_or_blocked(struct process *p, int sig)
+static int sig_ignored_or_blocked(int sig)
 {
-    return p->sigactions[sig].sa_handler == BUTOS_SIG_IGN || (p->blocked & SIGBIT(sig));
+    return current->sigactions[sig].sa_handler == BUTOS_SIG_IGN || (current_thread->blocked & SIGBIT(sig));
 }
 
 /* Background access to the controlling terminal: 0 to go on, or -errno */
@@ -335,7 +335,7 @@ static int check_bg(struct tty *t, int sig)
 
     if (p->ctty != t || t->pgrp <= 0 || p->pgid == t->pgrp)
         return 0;
-    if (sig_ignored_or_blocked(p, sig))
+    if (sig_ignored_or_blocked(sig))
         return sig == SIGTTIN ? -EIO : 0;
     signal_pgrp(p->pgid, sig);
 

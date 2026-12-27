@@ -427,7 +427,7 @@ static int control_in(const struct msghdr *msg, struct fdlist **out)
         }
         n = (int) ((c->cmsg_len - sizeof(*c)) / sizeof(int));
         for (int i = 0; i < n && !err; i++) {
-            struct file *f = fd_get(fds[i]);
+            struct file *f = fd_peek(fds[i]);
 
             if (f == NULL)
                 err = -EBADF;

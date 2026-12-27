@@ -2,7 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../internal/ldso.h"
 #include "../internal/libc.h"
+#include "../internal/pthread_impl.h"
 
 char **environ;
 char *__progname = "";
@@ -13,6 +15,7 @@ int __libc_secure;
 
 typedef void (*__fn_t)(void);
 
+#ifndef SHARED
 /* Provided by the linker script (or by tcc's linker); weak so a missing array is empty */
 extern __fn_t __preinit_array_start[] __attribute__((weak, visibility("hidden")));
 extern __fn_t __preinit_array_end[] __attribute__((weak, visibility("hidden")));
@@ -23,15 +26,29 @@ extern __fn_t __fini_array_end[] __attribute__((weak, visibility("hidden")));
 extern void _init(void) __attribute__((weak));
 extern void _fini(void) __attribute__((weak));
 
-#define AT_NULL     0
-#define AT_PAGESZ   6
-#define AT_SECURE   23
+static void run_constructors(void)
+{
+    __fn_t *f;
+
+    if (__preinit_array_start && __preinit_array_end)
+        for (f = __preinit_array_start; f < __preinit_array_end; f++)
+            (*f)();
+    if (_init)
+        _init();
+    if (__init_array_start && __init_array_end)
+        for (f = __init_array_start; f < __init_array_end; f++)
+            (*f)();
+}
+#endif
 
 void __libc_fini(void);
 void __libc_start(int (*main)(int, char **, char **), long *sp);
 
 void __libc_fini(void)
 {
+#ifdef SHARED
+    __dl_end_program();
+#else
     __fn_t *f;
 
     if (__fini_array_start && __fini_array_end)
@@ -39,6 +56,7 @@ void __libc_fini(void)
             (*--f)();
     if (_fini)
         _fini();
+#endif
 }
 
 /* A set-id program started with its standard descriptors closed would write
@@ -61,11 +79,13 @@ void __libc_start(int (*main)(int, char **, char **), long *sp)
     char **envp = argv + argc + 1;
     char **p;
     unsigned long *aux;
-    __fn_t *f;
 
     environ = envp;
     for (p = envp; *p; p++)
         ;
+#ifndef SHARED
+    __init_tls((unsigned long *) (p + 1));
+#endif
     for (aux = (unsigned long *) (p + 1); aux[0] != AT_NULL; aux += 2)
         if (aux[0] == AT_PAGESZ && aux[1])
             __libc_pagesize = aux[1];
@@ -80,16 +100,11 @@ void __libc_start(int (*main)(int, char **, char **), long *sp)
         __progname = program_invocation_short_name = slash ? slash + 1 : argv[0];
     }
 
-    if (__preinit_array_start && __preinit_array_end)
-        for (f = __preinit_array_start; f < __preinit_array_end; f++)
-            (*f)();
-    if (_init)
-        _init();
-    if (__init_array_start && __init_array_end)
-        for (f = __init_array_start; f < __init_array_end; f++)
-            (*f)();
+#ifdef SHARED
+    __dl_start_program();
+#else
+    run_constructors();
+#endif
 
     exit(main(argc, argv, envp));
 }
-
-int errno;

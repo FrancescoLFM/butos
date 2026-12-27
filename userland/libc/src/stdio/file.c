@@ -9,6 +9,9 @@
 #include <unistd.h>
 #include "stdio_impl.h"
 #include "../internal/libc.h"
+#ifndef BUTOS_HOSTTEST
+#include "../internal/pthread_impl.h"
+#endif
 
 static unsigned char stdin_buf[UNGET + BUFSIZ];
 static unsigned char stdout_buf[UNGET + BUFSIZ];
@@ -36,11 +39,13 @@ FILE *stdin = &f_stdin;
 FILE *stdout = &f_stdout;
 FILE *stderr = &f_stderr;
 FILE *__stdio_head = &f_stdin;
+volatile int __stdio_list_lock;
 
 size_t __stdio_read(FILE *f, unsigned char *buf, size_t n)
 {
     ssize_t r;
 
+    f->flags &= ~F_WINDOW;
     do
         r = read(f->fd, buf, n);
     while (r < 0 && errno == EINTR);
@@ -48,6 +53,7 @@ size_t __stdio_read(FILE *f, unsigned char *buf, size_t n)
         f->flags |= r ? F_ERR : F_EOF;
         return 0;
     }
+    f->pos += r;
     return (size_t) r;
 }
 
@@ -55,6 +61,7 @@ size_t __stdio_write(FILE *f, const unsigned char *buf, size_t n)
 {
     size_t done = 0;
 
+    f->flags &= ~(F_POS | F_WINDOW);
     while (done < n) {
         ssize_t r = write(f->fd, buf + done, n - done);
         if (r < 0) {
@@ -75,8 +82,13 @@ size_t __stdio_write(FILE *f, const unsigned char *buf, size_t n)
 off_t __stdio_seek(FILE *f, off_t off, int whence)
 {
     off_t r = lseek(f->fd, off, whence);
-    if (r < 0 && errno == ESPIPE)
+    f->flags &= ~(F_POS | F_WINDOW);
+    if (r >= 0) {
+        f->pos = r;
+        f->flags |= F_POS;
+    } else if (errno == ESPIPE) {
         f->flags |= F_NOSEEK;
+    }
     return r;
 }
 
@@ -87,15 +99,18 @@ int __stdio_close(FILE *f)
 
 void __file_link(FILE *f)
 {
+    LOCK(&__stdio_list_lock);
     f->prev = NULL;
     f->next = __stdio_head;
     if (__stdio_head)
         __stdio_head->prev = f;
     __stdio_head = f;
+    UNLOCK(&__stdio_list_lock);
 }
 
 void __file_unlink(FILE *f)
 {
+    LOCK(&__stdio_list_lock);
     if (f->prev)
         f->prev->next = f->next;
     else if (__stdio_head == f)
@@ -103,6 +118,7 @@ void __file_unlink(FILE *f)
     if (f->next)
         f->next->prev = f->prev;
     f->prev = f->next = NULL;
+    UNLOCK(&__stdio_list_lock);
 }
 
 /* Decides the buffering of a stream on first use */
@@ -191,6 +207,8 @@ int __uflow(FILE *f)
     }
     f->rpos = b;
     f->rend = b + n;
+    if (f->flags & F_POS)
+        f->flags |= F_WINDOW;
     return *f->rpos++;
 }
 
@@ -251,28 +269,44 @@ int __fflush_one(FILE *f)
         if (f->seek(f, -(off_t) (f->rend - f->rpos), SEEK_CUR) >= 0)
             f->rpos = f->rend = NULL;
     }
+    /* From now on others may move the descriptor */
+    f->flags &= ~(F_POS | F_WINDOW);
     return 0;
+}
+
+/* Streams without pending output are left alone: a thread may be blocked reading one, with its lock */
+static int flush_all(void)
+{
+    int r = 0;
+
+    LOCK(&__stdio_list_lock);
+    for (FILE *f = __stdio_head; f; f = f->next) {
+        if (!f->wend || f->wpos == f->wbase)
+            continue;
+        FLOCK(f);
+        if (f->wend && f->wpos != f->wbase && __fflush_one(f))
+            r = EOF;
+        FUNLOCK(f);
+    }
+    UNLOCK(&__stdio_list_lock);
+    return r;
 }
 
 int fflush(FILE *f)
 {
-    int r = 0;
+    int r;
 
-    if (f)
-        return __fflush_one(f);
-    for (f = __stdio_head; f; f = f->next)
-        if (f->wend && f->wpos != f->wbase && __fflush_one(f))
-            r = EOF;
+    if (!f)
+        return flush_all();
+    FLOCK(f);
+    r = __fflush_one(f);
+    FUNLOCK(f);
     return r;
 }
 
 void __stdio_exit(void)
 {
-    FILE *f;
-
-    for (f = __stdio_head; f; f = f->next)
-        if (f->wend && f->wpos != f->wbase)
-            __fflush_one(f);
+    flush_all();
 }
 
 int __fmodeflags(const char *mode)
@@ -374,6 +408,7 @@ int fclose(FILE *f)
 {
     int r, e;
 
+    FLOCK(f);
     r = __fflush_one(f);
     e = f->close ? f->close(f) : 0;
     if (e)
@@ -390,8 +425,10 @@ int fclose(FILE *f)
         f->fd = -1;
         f->rpos = f->rend = NULL;
         f->wbase = f->wpos = f->wend = NULL;
+        FUNLOCK(f);
         return r;
     }
+    FUNLOCK(f);
     __file_unlink(f);
     free(f);
     return r;
@@ -412,8 +449,10 @@ int fcloseall(void)
 FILE *freopen(const char *path, const char *mode, FILE *f)
 {
     int flags = __fmodeflags(mode), fd;
-    unsigned keep = f->flags & (F_STATIC | F_UNBUF);
+    unsigned keep;
 
+    FLOCK(f);
+    keep = f->flags & (F_STATIC | F_UNBUF);
     __fflush_one(f);
     if (!path) {
         /* change the mode of the same descriptor */
@@ -456,8 +495,10 @@ FILE *freopen(const char *path, const char *mode, FILE *f)
     f->write = __stdio_write;
     f->seek = __stdio_seek;
     f->close = __stdio_close;
+    FUNLOCK(f);
     return f;
 fail:
+    FUNLOCK(f);
     fclose(f);
     return NULL;
 }
@@ -490,6 +531,7 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size)
 {
     if (mode != _IONBF && mode != _IOLBF && mode != _IOFBF)
         return EOF;
+    FLOCK(f);
     __fflush_one(f);
     release_buffer(f);
     f->flags &= ~F_UNBUF;
@@ -512,6 +554,7 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size)
     }
     f->rpos = f->rend = NULL;
     f->wbase = f->wpos = f->wend = NULL;
+    FUNLOCK(f);
     return 0;
 }
 
@@ -530,6 +573,7 @@ void setlinebuf(FILE *f)
     setvbuf(f, NULL, _IOLBF, 0);
 }
 
+#ifdef BUTOS_HOSTTEST
 void flockfile(FILE *f)
 {
     (void) f;
@@ -545,6 +589,49 @@ void funlockfile(FILE *f)
 {
     (void) f;
 }
+#else
+void flockfile(FILE *f)
+{
+    if (f->owner != __self()) {
+        __lock(&f->lock);
+        f->owner = __self();
+    }
+    f->depth++;
+}
+
+int ftrylockfile(FILE *f)
+{
+    if (f->owner != __self()) {
+        if (__sync_val_compare_and_swap(&f->lock, 0, 1) != 0)
+            return -1;
+        f->owner = __self();
+    }
+    f->depth++;
+    return 0;
+}
+
+void funlockfile(FILE *f)
+{
+    /* It may have been "locked" before there were threads */
+    if (f->owner != __self() || --f->depth > 0)
+        return;
+    f->owner = NULL;
+    __unlock(&f->lock);
+}
+
+/* After a fork: the locks of the thread that called it are still its own */
+void __stdio_reset_locks(void)
+{
+    for (FILE *f = __stdio_head; f; f = f->next) {
+        if (f->owner == __self()) {
+            f->lock = 1;
+            continue;
+        }
+        f->lock = f->depth = 0;
+        f->owner = NULL;
+    }
+}
+#endif
 
 size_t __fbufsize(FILE *f)
 {
@@ -592,4 +679,27 @@ int fpurge(FILE *f)
 {
     __fpurge(f);
     return 0;
+}
+
+void __fseterr(FILE *f)
+{
+    f->flags |= F_ERR;
+}
+
+size_t __freadahead(FILE *f)
+{
+    return f->rend ? (size_t) (f->rend - f->rpos) : 0;
+}
+
+const char *__freadptr(FILE *f, size_t *size)
+{
+    if (f->rpos == f->rend)
+        return NULL;
+    *size = (size_t) (f->rend - f->rpos);
+    return (const char *) f->rpos;
+}
+
+void __freadptrinc(FILE *f, size_t n)
+{
+    f->rpos += n;
 }

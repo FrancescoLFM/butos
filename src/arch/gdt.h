@@ -7,5 +7,7 @@
 void gdt_init(void);
 /* Kernel stack the CPU switches to on an interrupt from ring 3 */
 void tss_set_kernel_stack(uint32_t esp0);
+/* Base of USER_TLS, from the next load of a segment register on */
+void gdt_set_tls(uint32_t base);
 
 #endif

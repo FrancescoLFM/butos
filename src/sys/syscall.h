@@ -3,6 +3,7 @@
 
 #include <include/def.h>
 #include <arch/idt.h>
+#include <butos/time.h>
 #include <butos/syscall.h>
 
 /*
@@ -40,6 +41,11 @@ long sys_getresgid(gid_t *r, gid_t *e, gid_t *s);
 long sys_getgroups(int count, gid_t *list);
 long sys_setgroups(int count, const gid_t *list);
 long sys_sched_yield(void);
+long sys_gettid(void);
+long sys_thread_create(const void *args);
+long sys_thread_exit(uintptr_t addr, size_t len);
+long sys_set_tls(uintptr_t base);
+long sys_futex(int *addr, int op, int val, const void *deadline, int clock);
 
 /* Signals (sys_signal.c) */
 long sys_sigaction(int sig, const void *act, void *oldact);
@@ -48,9 +54,15 @@ long sys_sigreturn(void);
 long sys_sigsuspend(const unsigned long *mask);
 long sys_sigpending(unsigned long *set);
 long sys_pause(void);
+long sys_sigtimedwait(const unsigned long *set, void *info, const void *timeout);
+long sys_tkill(pid_t tid, int sig);
 long sys_alarm(unsigned int seconds);
+long sys_setitimer(int which, const void *unew, void *uold);
+long sys_getitimer(int which, void *uvalue);
 
 /* Time (sys_time.c) */
+/* Rounded up, never more than an int32_t can hold: 0, or -EINVAL if it isn't a time */
+int timespec_to_ticks(const struct timespec *ts, uint32_t *n);
 long sys_nanosleep(const void *req, void *rem);
 long sys_clock_gettime(int clock, void *ts);
 long sys_clock_settime(int clock, const void *ts);
@@ -62,6 +74,7 @@ long sys_brk(uintptr_t addr);
 long sys_mmap(uintptr_t addr, size_t len, int prot, int flags, int fd, off_t offset);
 long sys_munmap(uintptr_t addr, size_t len);
 long sys_mprotect(uintptr_t addr, size_t len, int prot);
+long sys_msync(uintptr_t addr, size_t len, int flags);
 
 /* Files (sys_fs.c) */
 long sys_open(const char *path, int flags, mode_t mode);

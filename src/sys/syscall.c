@@ -115,6 +115,16 @@ static const syscall_fn syscall_table[SYS_MAX] = {
     SC(SYS_setgroups, sys_setgroups),
     SC(SYS_lchown, sys_lchown),
     SC(SYS_fchown, sys_fchown),
+    SC(SYS_setitimer, sys_setitimer),
+    SC(SYS_getitimer, sys_getitimer),
+    SC(SYS_msync, sys_msync),
+    SC(SYS_gettid, sys_gettid),
+    SC(SYS_thread_create, sys_thread_create),
+    SC(SYS_thread_exit, sys_thread_exit),
+    SC(SYS_set_tls, sys_set_tls),
+    SC(SYS_tkill, sys_tkill),
+    SC(SYS_futex, sys_futex),
+    SC(SYS_sigtimedwait, sys_sigtimedwait),
 };
 
 void syscall_dispatch(struct trapframe *tf)
@@ -122,8 +132,8 @@ void syscall_dispatch(struct trapframe *tf)
     uint32_t nr = tf->eax;
     long ret;
 
-    current->syscall_nr = nr;
-    current->restart_syscall = 0;
+    current_thread->syscall_nr = nr;
+    current_thread->restart_syscall = 0;
     irq_enable();
 
     if (nr < SYS_MAX && syscall_table[nr] != NULL)
@@ -132,9 +142,10 @@ void syscall_dispatch(struct trapframe *tf)
     else
         ret = -ENOSYS;
 
+    fd_drop_held();
     /* sigreturn returns the restored EAX, which must not be taken for an error */
     if (nr != SYS_sigreturn && ret == -ERESTARTSYS) {
-        current->restart_syscall = 1;
+        current_thread->restart_syscall = 1;
         ret = -EINTR;
     }
     tf->eax = (uint32_t) ret;

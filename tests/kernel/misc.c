@@ -120,7 +120,7 @@ int main(int argc, char **argv, char **envp)
             count++;
         }
         CHECK_EQ(fd, -EMFILE);
-        CHECK_EQ(last, 63);
+        CHECK_EQ(last, 255);
         for (long i = last - count + 1; i <= last; i++)
             sc1(close, i);
     }

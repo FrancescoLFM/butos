@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <sys/types.h>
+#include "../internal/lock.h"
 
 #define UNGET   8   /* bytes reserved before the buffer for ungetc */
 
@@ -16,6 +17,8 @@
 #define F_STATIC 0x0080 /* stdin/stdout/stderr: the FILE itself is not freed */
 #define F_UNBUF 0x0100  /* unbuffered */
 #define F_NOSEEK 0x0200 /* lseek failed once: pipe or tty */
+#define F_POS   0x0400  /* pos is the offset of fd */
+#define F_WINDOW 0x0800 /* the read buffer holds what precedes pos in the file: fseek may stay in it */
 
 struct __butos_file {
     unsigned flags;
@@ -24,6 +27,7 @@ struct __butos_file {
     unsigned char *buf;                     /* UNGET bytes before it are usable */
     size_t bufsize;
     int fd;
+    off_t pos;                              /* see F_POS */
     int lbf;                                /* '\n' if line buffered, -1 otherwise */
     size_t (*read)(FILE *, unsigned char *, size_t);
     size_t (*write)(FILE *, const unsigned char *, size_t);
@@ -34,9 +38,25 @@ struct __butos_file {
     char *tmpname;                          /* file to remove on fclose */
     FILE *prev, *next;                      /* list of open streams */
     unsigned char ubuf[UNGET + 1];          /* read buffer of unbuffered streams */
+    volatile int lock;                      /* see __lock */
+    void *volatile owner;                   /* thread that has the lock */
+    int depth;                              /* times it took it */
 };
 
 extern FILE *__stdio_head;
+
+/*
+ * Public functions lock the stream, the ones that start with "__" want it
+ * locked. Order: stream, then __stdio_list_lock, then the lock of malloc
+ * (fflush(NULL) goes against it, only for the streams with pending output).
+ */
+#ifdef BUTOS_HOSTTEST
+#define FLOCK(f)    ((void) (f))
+#define FUNLOCK(f)  ((void) (f))
+#else
+#define FLOCK(f)    do { if (__libc_threaded) flockfile(f); } while (0)
+#define FUNLOCK(f)  do { if (__libc_threaded) funlockfile(f); } while (0)
+#endif
 
 /* default operations on f->fd */
 size_t __stdio_read(FILE *, unsigned char *, size_t);

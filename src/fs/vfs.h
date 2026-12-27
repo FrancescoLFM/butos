@@ -76,6 +76,10 @@ struct vnode_ops {
     ssize_t (*read)(struct vnode *vp, struct file *f, void *buf, size_t n, off_t off);
     ssize_t (*write)(struct vnode *vp, struct file *f, const void *buf, size_t n, off_t off);
     int (*truncate)(struct vnode *vp, off_t length);
+    /* For mmap: frame of a page, which stays in the file until truncate (-EFAULT past the end) */
+    int (*getpage)(struct vnode *vp, uint32_t index, uintptr_t *frame);
+    /* Without getpage: files can be mapped, through pages that mm/vmobj.c reads and writes */
+    int cache_pages;
     /* Lists entries from *pos (opaque cookie >= 2, advanced past every entry
        consumed), without "." and ".."; returns 0 or -errno */
     int (*readdir)(struct vnode *dir, off_t *pos, filldir_t fill, void *ctx);
@@ -106,6 +110,7 @@ struct vnode {
     int unlinked;               /* no name left: not in the hash table anymore */
     const struct vnode_ops *ops;
     void *priv;
+    struct vmobj *obj;          /* while the file is mapped (mm/vmobj.h) */
     struct mount *mounted;      /* mount covering this directory, if any */
     struct vnode *hash_next;
     struct vnode *all_next, *all_prev;

@@ -12,6 +12,18 @@
 /* Longest sleep in ticks (about 248 days at 100 Hz) */
 #define SLEEP_MAX_TICKS 0x7FFFFFFFu
 
+int timespec_to_ticks(const struct timespec *ts, uint32_t *n)
+{
+    if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L)
+        return -EINVAL;
+    if ((uint32_t) ts->tv_sec >= SLEEP_MAX_TICKS / BUTOS_HZ)
+        *n = SLEEP_MAX_TICKS;
+    else
+        *n = (uint32_t) ts->tv_sec * BUTOS_HZ + (uint32_t) ((ts->tv_nsec + NSEC_PER_TICK - 1) / NSEC_PER_TICK);
+
+    return 0;
+}
+
 long sys_nanosleep(const void *ureq, void *urem)
 {
     struct timespec req, rem;
@@ -20,12 +32,9 @@ long sys_nanosleep(const void *ureq, void *urem)
 
     if (copy_from_user(&req, ureq, sizeof(req)))
         return -EFAULT;
-    if (req.tv_sec < 0 || req.tv_nsec < 0 || req.tv_nsec >= 1000000000L)
-        return -EINVAL;
-    if ((uint32_t) req.tv_sec >= SLEEP_MAX_TICKS / BUTOS_HZ)
-        want = SLEEP_MAX_TICKS;
-    else
-        want = (uint32_t) req.tv_sec * BUTOS_HZ + (uint32_t) ((req.tv_nsec + NSEC_PER_TICK - 1) / NSEC_PER_TICK);
+    err = timespec_to_ticks(&req, &want);
+    if (err)
+        return err;
     if (want == 0)
         return 0;
     /* Sleep at least the whole interval: the current tick is partly gone */
@@ -65,7 +74,8 @@ long sys_clock_gettime(int clock, void *uts)
         time_monotonic(&ts);
         break;
     case CLOCK_PROCESS_CPUTIME_ID:
-        t = current->utime + current->stime;
+    case CLOCK_THREAD_CPUTIME_ID:
+        t = clock == CLOCK_THREAD_CPUTIME_ID ? current_thread->cputime : current->utime + current->stime;
         ts.tv_sec = (__b_time_t) (t / BUTOS_HZ);
         ts.tv_nsec = (long) (t % BUTOS_HZ) * NSEC_PER_TICK;
         break;

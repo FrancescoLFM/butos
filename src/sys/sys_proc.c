@@ -3,9 +3,12 @@
 #include <proc/sched.h>
 #include <proc/signal.h>
 #include <proc/exec.h>
+#include <proc/futex.h>
 #include <arch/uaccess.h>
+#include <mm/vmm.h>
 #include <libs/string.h>
 #include <butos/errno.h>
+#include <butos/thread.h>
 #include <butos/time.h>
 #include <butos/wait.h>
 
@@ -190,4 +193,56 @@ long sys_sched_yield(void)
 {
     schedule();
     return 0;
+}
+
+long sys_gettid(void)
+{
+    return current_thread->tid;
+}
+
+long sys_thread_create(const void *uargs)
+{
+    struct butos_thread a;
+
+    if (copy_from_user(&a, uargs, sizeof(a)))
+        return -EFAULT;
+    if ((uintptr_t) a.entry >= USER_END || (a.tid != NULL && !user_range_ok(a.tid, sizeof(int))))
+        return -EFAULT;
+
+    return thread_create((uintptr_t) a.entry, (uintptr_t) a.stack, (uintptr_t) a.tls, a.tid);
+}
+
+long sys_thread_exit(uintptr_t addr, size_t len)
+{
+    if (len != 0) {
+        /* Its id may be in there, with nobody waiting for it */
+        current_thread->clear_tid = NULL;
+        mm_munmap(current->mm, addr, len);
+    }
+    thread_exit();
+}
+
+long sys_set_tls(uintptr_t base)
+{
+    thread_set_tls(base);
+
+    return 0;
+}
+
+long sys_futex(int *addr, int op, int val, const void *udeadline, int clock)
+{
+    struct timespec deadline;
+
+    if ((uintptr_t) addr % sizeof(int))
+        return -EINVAL;
+    switch (op) {
+    case FUTEX_WAIT:
+        if (udeadline != NULL && copy_from_user(&deadline, udeadline, sizeof(deadline)))
+            return -EFAULT;
+        return futex_wait((uintptr_t) addr, val, udeadline != NULL ? &deadline : NULL, clock);
+    case FUTEX_WAKE:
+        return futex_wake((uintptr_t) addr, val);
+    default:
+        return -ENOSYS;
+    }
 }

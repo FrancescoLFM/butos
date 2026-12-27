@@ -23,7 +23,7 @@ struct tss {
     uint16_t trap, iomap_base;
 } __packed;
 
-static struct gdt_entry gdt[6];
+static struct gdt_entry gdt[7];
 static struct tss tss;
 
 static void gdt_set(int i, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)
@@ -34,6 +34,13 @@ static void gdt_set(int i, uint32_t base, uint32_t limit, uint8_t access, uint8_
     gdt[i].access    = access;
     gdt[i].gran      = (uint8_t) (((limit >> 16) & 0x0F) | (gran & 0xF0));
     gdt[i].base_high = (base >> 24) & 0xFF;
+}
+
+/* The segment covers 4 GiB from its base on, around the end of the addresses too: variables
+   are at negative offsets. What can be reached is up to the page tables */
+void gdt_set_tls(uint32_t base)
+{
+    gdt_set(6, base, 0xFFFFF, 0xF2, 0xC0);
 }
 
 void gdt_init(void)
@@ -51,6 +58,8 @@ void gdt_init(void)
     /* No I/O permission bitmap: user port accesses fault */
     tss.iomap_base = sizeof(tss);
     gdt_set(5, (uint32_t) &tss, sizeof(tss) - 1, 0x89, 0x00);  /* 0x28 TSS */
+
+    gdt_set_tls(0);                                             /* 0x30 thread local storage */
 
     ptr.limit = sizeof(gdt) - 1;
     ptr.base = (uint32_t) gdt;

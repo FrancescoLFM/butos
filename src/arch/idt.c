@@ -106,17 +106,30 @@ static int exception_signal(uint32_t n)
 static void exception_handler(struct trapframe *tf)
 {
     uint32_t addr = 0;
+    int sig = exception_signal(tf->int_no);
 
     if (tf->int_no == 14) {
         addr = read_cr2();
-        /* Demand paging: heap, stack, anonymous mappings (also on kernel copies to user memory) */
-        if (addr < USER_END && current != NULL && current->mm != NULL &&
-            vmm_handle_fault(current->mm, addr, tf->err_code) == 0)
-            return;
+        /* Demand paging and copy on write (also on kernel copies to user memory). It may
+           have to read from the disk */
+        if (addr < USER_END && current != NULL && current->mm != NULL) {
+            irq_restore(tf->eflags);
+            sig = vmm_handle_fault(current->mm, addr, tf->err_code);
+            irq_disable();
+            if (sig == 0)
+                return;
+        }
     }
 
     if (TF_FROM_USER(tf)) {
-        signal_force(current, exception_signal(tf->int_no));
+        siginfo_t info = { .si_code = SI_KERNEL, .si_addr = (void *) tf->eip };
+
+        if (tf->int_no == 14) {
+            /* Bit 0 of the error code: the page was there */
+            info.si_code = sig == SIGBUS ? BUS_ADRERR : (tf->err_code & 1) ? SEGV_ACCERR : SEGV_MAPERR;
+            info.si_addr = (void *) addr;
+        }
+        signal_force_info(sig, &info);
         return;
     }
 
@@ -162,7 +175,7 @@ void trap_dispatch(struct trapframe *tf)
     int user = TF_FROM_USER(tf);
 
     if (user && current != NULL)
-        current->tf = tf;
+        current_thread->tf = tf;
 
     if (tf->int_no < ISR_NUM)
         exception_handler(tf);

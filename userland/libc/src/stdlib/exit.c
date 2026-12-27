@@ -6,6 +6,8 @@
 #include <string.h>
 #include <unistd.h>
 #include "../internal/libc.h"
+#include "../internal/lock.h"
+#include "../internal/pthread_impl.h"
 
 #define ATEXIT_MAX 64
 
@@ -13,27 +15,44 @@ static void (*handlers[ATEXIT_MAX])(void);
 static int nhandlers;
 static void (*quick_handlers[ATEXIT_MAX])(void);
 static int nquick;
+volatile int __atexit_lock;
 
 void __libc_fini(void);
 
 int atexit(void (*f)(void))
 {
-    if (nhandlers == ATEXIT_MAX)
-        return -1;
-    handlers[nhandlers++] = f;
-    return 0;
+    int r = -1;
+
+    LOCK(&__atexit_lock);
+    if (nhandlers < ATEXIT_MAX) {
+        handlers[nhandlers++] = f;
+        r = 0;
+    }
+    UNLOCK(&__atexit_lock);
+    return r;
 }
 
 int at_quick_exit(void (*f)(void))
 {
-    if (nquick == ATEXIT_MAX)
-        return -1;
-    quick_handlers[nquick++] = f;
-    return 0;
+    int r = -1;
+
+    LOCK(&__atexit_lock);
+    if (nquick < ATEXIT_MAX) {
+        quick_handlers[nquick++] = f;
+        r = 0;
+    }
+    UNLOCK(&__atexit_lock);
+    return r;
 }
 
 void exit(int status)
 {
+    static struct __pthread *volatile first;
+    struct __pthread *other = __sync_val_compare_and_swap(&first, NULL, __self());
+
+    /* Only one thread does it: the others wait for the end. A handler may call exit again */
+    while (other && other != __self())
+        pause();
     while (nhandlers > 0)
         handlers[--nhandlers]();
     __libc_fini();

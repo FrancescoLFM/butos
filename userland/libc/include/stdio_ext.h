@@ -13,4 +13,10 @@ int     __flbf(FILE *);
 void    __fpurge(FILE *);
 int     fpurge(FILE *);
 
+void __fseterr(FILE *);
+/* What is already read and waits in the buffer (gnulib) */
+size_t __freadahead(FILE *);
+const char *__freadptr(FILE *, size_t *);
+void __freadptrinc(FILE *, size_t);
+
 #endif

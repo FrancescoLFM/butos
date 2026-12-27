@@ -16,6 +16,9 @@ uintptr_t pmm_alloc(void);
 uintptr_t pmm_alloc_zero(void);
 /* n physically contiguous frames */
 uintptr_t pmm_alloc_contig(size_t n);
+/* Frames are allocated with one reference: pmm_ref adds one, pmm_free drops one */
+void pmm_ref(uintptr_t frame);
+uint32_t pmm_refs(uintptr_t frame);
 void pmm_free(uintptr_t frame);
 void pmm_free_contig(uintptr_t frame, size_t n);
 size_t pmm_total_frames(void);

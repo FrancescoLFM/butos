@@ -50,16 +50,57 @@
 #define BUTOS_SIG_ERR   ((void (*)(int)) -1)
 
 #define SA_NOCLDSTOP    0x00000001
-#define SA_SIGINFO      0x00000004  /* not supported: rejected with EINVAL */
+#define SA_SIGINFO      0x00000004  /* the handler also gets a siginfo_t and the context */
 #define SA_RESTORER     0x04000000
 #define SA_ONSTACK      0x08000000
 #define SA_RESTART      0x10000000
 #define SA_NODEFER      0x40000000
 #define SA_RESETHAND    0x80000000
 
+/* si_code: who sent the signal */
+#define SI_USER         0       /* kill */
+#define SI_KERNEL       0x80
+#define SI_TKILL        -6      /* pthread_kill, raise */
+#define CLD_EXITED      1       /* SIGCHLD */
+#define CLD_KILLED      2
+#define CLD_DUMPED      3
+#define CLD_TRAPPED     4
+#define CLD_STOPPED     5
+#define CLD_CONTINUED   6
+#define SEGV_MAPERR     1       /* SIGSEGV: nothing at the address */
+#define SEGV_ACCERR     2       /* or not accessible that way */
+#define BUS_ADRERR      2       /* SIGBUS: past the end of a mapped file */
+
+union sigval {
+    int             sival_int;
+    void           *sival_ptr;
+};
+
+/*
+ * What a SA_SIGINFO handler knows about its signal. Signals are not queued:
+ * of several equal pending ones only the first is remembered.
+ */
+typedef struct butos_siginfo {
+    int             si_signo;
+    int             si_errno;
+    int             si_code;
+    __b_pid_t       si_pid;     /* sender, or child */
+    __b_uid_t       si_uid;
+    int             si_status;  /* SIGCHLD: exit status or signal */
+    void           *si_addr;    /* faults: address (SIGSEGV) or instruction */
+    union sigval    si_value;
+} siginfo_t;
+
+/* Third argument of a SA_SIGINFO handler: the interrupted context, which can be changed */
+struct butos_sigcontext {
+    __b_sigset_t    oldmask;
+    unsigned long   eax, ebx, ecx, edx, esi, edi, ebp, esp, eip, eflags;
+};
+
 /*
  * Argument of SYS_sigaction. The kernel delivers a signal by pushing a
- * struct butos_sigframe on the user stack and jumping to sa_handler(sig)
+ * frame on the user stack and jumping to sa_handler(sig), or to
+ * sa_handler(sig, siginfo_t *, struct butos_sigcontext *) with SA_SIGINFO,
  * with sa_restorer as return address: the restorer must call SYS_sigreturn
  * (the libc always sets it, with SA_RESTORER).
  */

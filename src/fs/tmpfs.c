@@ -396,6 +396,22 @@ static int pages_reserve(struct tmpfs_node *n, uint32_t pages)
     return 0;
 }
 
+/* Fills a hole */
+static int page_alloc(struct tmpfs *fs, struct tmpfs_node *n, uint32_t page)
+{
+    uintptr_t frame;
+
+    if (n->pages[page] != NULL)
+        return 0;
+    frame = fs->pages_used < fs->pages_max ? pmm_alloc_zero() : 0;
+    if (frame == 0)
+        return -ENOSPC;
+    n->pages[page] = phys_to_virt(frame);
+    fs->pages_used++;
+
+    return 0;
+}
+
 static ssize_t tmpfs_write(struct vnode *vp, struct file *f, const void *buf, size_t count, off_t off)
 {
     struct tmpfs *fs = fs_of(vp);
@@ -405,6 +421,8 @@ static ssize_t tmpfs_write(struct vnode *vp, struct file *f, const void *buf, si
     int err;
 
     (void) f;
+    if ((uint32_t) off > n->size)
+        file_shrink(fs, n, n->size);
     err = pages_reserve(n, (uint32_t) ((off + (off_t) count + PAGE_SIZE - 1) / PAGE_SIZE));
     if (err)
         return err;
@@ -413,14 +431,8 @@ static ssize_t tmpfs_write(struct vnode *vp, struct file *f, const void *buf, si
         uint32_t page = pos / PAGE_SIZE, at = pos % PAGE_SIZE;
         size_t chunk = MIN(count - done, (size_t) (PAGE_SIZE - at));
 
-        if (n->pages[page] == NULL) {
-            uintptr_t frame = fs->pages_used < fs->pages_max ? pmm_alloc_zero() : 0;
-
-            if (frame == 0)
-                break;
-            n->pages[page] = phys_to_virt(frame);
-            fs->pages_used++;
-        }
+        if (page_alloc(fs, n, page))
+            break;
         memcpy(n->pages[page] + at, in + done, chunk);
         done += chunk;
     }
@@ -437,11 +449,25 @@ static int tmpfs_truncate(struct vnode *vp, off_t length)
 {
     struct tmpfs_node *n = vp->priv;
 
-    if ((uint32_t) length < n->size)
-        file_shrink(fs_of(vp), n, (uint32_t) length);
-    else
-        n->size = (uint32_t) length;
+    /* When it grows too: who maps the file may have written after its end */
+    file_shrink(fs_of(vp), n, MIN((uint32_t) length, n->size));
+    n->size = (uint32_t) length;
     n->mtime = n->ctime = time_now();
+
+    return 0;
+}
+
+static int tmpfs_getpage(struct vnode *vp, uint32_t index, uintptr_t *frame)
+{
+    struct tmpfs_node *n = vp->priv;
+
+    if (index >= ALIGN_UP(n->size, PAGE_SIZE) / PAGE_SIZE)
+        return -EFAULT;
+    if (pages_reserve(n, index + 1))
+        return -ENOMEM;
+    if (page_alloc(fs_of(vp), n, index))
+        return -ENOSPC;
+    *frame = virt_to_phys(n->pages[index]);
 
     return 0;
 }
@@ -524,6 +550,7 @@ static const struct vnode_ops tmpfs_vnode_ops = {
     .read = tmpfs_read,
     .write = tmpfs_write,
     .truncate = tmpfs_truncate,
+    .getpage = tmpfs_getpage,
     .readdir = tmpfs_readdir,
     .getattr = tmpfs_getattr,
     .setattr = tmpfs_setattr,

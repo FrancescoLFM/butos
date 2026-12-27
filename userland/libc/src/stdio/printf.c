@@ -944,7 +944,7 @@ static int do_printf(FILE *f, const char *fmt, va_list ap0)
     return (int) o.count;
 }
 
-int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
+static int locked_vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
 {
     unsigned char tmp[256];
     int r, olderr = f->flags & F_ERR;
@@ -976,6 +976,16 @@ int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
     if (f->flags & F_ERR)
         r = -1;
     f->flags |= (unsigned) olderr;
+    return r;
+}
+
+int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
+{
+    int r;
+
+    FLOCK(f);
+    r = locked_vfprintf(f, fmt, ap);
+    FUNLOCK(f);
     return r;
 }
 

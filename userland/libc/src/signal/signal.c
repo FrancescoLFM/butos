@@ -14,10 +14,6 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old)
     struct butos_sigaction kact, kold;
     long r;
 
-    if (act && (act->sa_flags & SA_SIGINFO)) {
-        errno = EINVAL;
-        return -1;
-    }
     if (act) {
         kact.sa_handler = act->sa_handler;
         kact.sa_mask = act->sa_mask;
@@ -93,33 +89,27 @@ int sigpending(sigset_t *set)
     return __sc1(SYS_sigpending, set);
 }
 
-int sigwait(const sigset_t *set, int *sig)
+int sigtimedwait(const sigset_t *restrict set, siginfo_t *restrict info, const struct timespec *restrict timeout)
 {
-    sigset_t pending, old, wait;
-    int s;
+    return __sc3(SYS_sigtimedwait, set, info, timeout);
+}
 
-    sigprocmask(SIG_BLOCK, set, &old);
-    for (;;) {
-        sigpending(&pending);
-        for (s = 1; s < NSIG; s++) {
-            if (sigismember(set, s) && sigismember(&pending, s)) {
-                struct sigaction sa, osa;
-                /* consume the pending signal by letting it run with an ignoring handler */
-                memset(&sa, 0, sizeof sa);
-                sa.sa_handler = SIG_IGN;
-                sigaction(s, &sa, &osa);
-                sigaction(s, &osa, NULL);
-                sigprocmask(SIG_SETMASK, &old, NULL);
-                *sig = s;
-                return 0;
-            }
-        }
-        wait = old;
-        for (s = 1; s < NSIG; s++)
-            if (sigismember(set, s))
-                sigdelset(&wait, s);
-        sigsuspend(&wait);
-    }
+int sigwaitinfo(const sigset_t *restrict set, siginfo_t *restrict info)
+{
+    return sigtimedwait(set, info, NULL);
+}
+
+int sigwait(const sigset_t *restrict set, int *restrict sig)
+{
+    long r;
+
+    do
+        r = __syscall3(SYS_sigtimedwait, (long) set, 0, 0);
+    while (r == -EINTR);
+    if (r < 0)
+        return (int) -r;
+    *sig = (int) r;
+    return 0;
 }
 
 int sigemptyset(sigset_t *set)
@@ -217,7 +207,7 @@ int sigpause(int sig)
 
 int raise(int sig)
 {
-    return kill(getpid(), sig);
+    return __sc2(SYS_tkill, __syscall0(SYS_gettid), sig);
 }
 
 int sigqueue(pid_t pid, int sig, const union sigval val)

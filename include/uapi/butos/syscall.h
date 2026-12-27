@@ -117,6 +117,16 @@
 #define SYS_setgroups       104  /* (count, const gid_t *) */
 #define SYS_lchown          105  /* (path, uid, gid), doesn't follow links */
 #define SYS_fchown          106  /* (fd, uid, gid) */
+#define SYS_setitimer       107 /* (which, const struct itimerval *, struct itimerval *old), the alarm is the same timer */
+#define SYS_getitimer       108 /* (which, struct itimerval *) */
+#define SYS_msync           109 /* (addr, len, flags): always synchronous */
+#define SYS_gettid          110
+#define SYS_thread_create   111 /* (const struct butos_thread *) -> thread id, see <butos/thread.h> */
+#define SYS_thread_exit     112 /* (addr, len): ends the thread and unmaps its stack (len 0: nothing) */
+#define SYS_set_tls         113 /* (base) of the segment in %gs */
+#define SYS_tkill           114 /* (tid, sig), only threads of the process */
+#define SYS_futex           115 /* (int *, op, val, const struct timespec *deadline, clockid) */
+#define SYS_sigtimedwait    116 /* (const sigset_t *, siginfo_t *, const struct timespec *) -> signal */
 
 #define SYS_MAX             128
 

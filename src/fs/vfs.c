@@ -6,6 +6,7 @@
 #include <arch/pit.h>
 #include <arch/uaccess.h>
 #include <mm/kheap.h>
+#include <mm/vmobj.h>
 #include <libs/string.h>
 #include <libs/print.h>
 #include <butos/errno.h>
@@ -320,6 +321,7 @@ static ssize_t vf_read(struct file *f, void *buf, size_t n, off_t *pos)
         return -EINVAL;
     if (*pos < 0)
         return -EINVAL;
+    vmobj_flush(vp);
     r = vp->ops->read(vp, f, buf, n, *pos);
     if (r > 0)
         *pos += r;
@@ -348,9 +350,13 @@ static ssize_t vf_write(struct file *f, const void *buf, size_t n, off_t *pos)
     if (n == 0)
         return -EFBIG;
     drop_setid(vp);
+    if (vp->obj != NULL && vfs_getattr(vp, &st) == 0 && *pos > st.st_size)
+        vmobj_truncated(vp, (uint32_t) st.st_size);
     r = vp->ops->write(vp, f, buf, n, *pos);
-    if (r > 0)
+    if (r > 0) {
+        vmobj_written(vp, (uint32_t) *pos, buf, (size_t) r);
         *pos += r;
+    }
 
     return r;
 }
@@ -436,9 +442,26 @@ int vnode_file_stat(struct file *f, struct stat *st)
     return vfs_getattr(f->vnode, st);
 }
 
+static int vnode_truncate(struct vnode *vp, off_t length)
+{
+    struct stat st;
+    int err;
+
+    if (vp->obj == NULL)
+        return vp->ops->truncate(vp, length);
+    err = vfs_getattr(vp, &st);
+    if (!err)
+        err = vp->ops->truncate(vp, length);
+    if (!err)
+        vmobj_truncated(vp, (uint32_t) MIN(length, st.st_size));
+
+    return err;
+}
+
 static int vf_truncate(struct file *f, off_t length)
 {
     struct vnode *vp = f->vnode;
+    int err;
 
     if (S_ISDIR(vp->mode))
         return -EISDIR;
@@ -447,14 +470,18 @@ static int vf_truncate(struct file *f, off_t length)
     if (rdonly(vp))
         return -EROFS;
     drop_setid(vp);
+    err = vnode_truncate(vp, length);
 
-    return vp->ops->truncate(vp, length);
+    return err;
 }
 
 static int vf_fsync(struct file *f)
 {
     struct vnode *vp = f->vnode;
+    int err = vmobj_flush(vp);
 
+    if (err < 0)
+        return err;
     if (vp->ops->fsync != NULL)
         return vp->ops->fsync(vp);
     if (vp->mnt->ops != NULL && vp->mnt->ops->sync != NULL)
@@ -627,12 +654,14 @@ int vfs_open(const char *path, int flags, mode_t mode, struct file **out)
         err = -EISDIR;
     else if (!created && (acc != O_RDONLY || (flags & O_TRUNC)) && S_ISREG(vp->mode) && rdonly(vp))
         err = -EROFS;
+    else if (!created && (acc != O_RDONLY || (flags & O_TRUNC)) && vmobj_is_text(vp))
+        err = -ETXTBSY;
     /* A new file can be written whatever its mode is */
     else if (!created)
         err = vfs_permission(vp, open_mask(flags));
     if (!err && !created && (flags & O_TRUNC) && S_ISREG(vp->mode) && vp->ops->truncate != NULL) {
         drop_setid(vp);
-        err = vp->ops->truncate(vp, 0);
+        err = vnode_truncate(vp, 0);
     }
     if (!err)
         err = vfs_open_vnode(vp, flags, path, out);
@@ -932,11 +961,13 @@ int vfs_truncate(const char *path, off_t length)
         err = -EINVAL;
     else if (rdonly(vp))
         err = -EROFS;
+    else if (vmobj_is_text(vp))
+        err = -ETXTBSY;
     else
         err = vfs_permission(vp, W_OK);
     if (!err) {
         drop_setid(vp);
-        err = vp->ops->truncate(vp, length);
+        err = vnode_truncate(vp, length);
     }
     nd_release(&nd);
 
@@ -1299,6 +1330,8 @@ int vfs_umount(const char *target)
 
 void vfs_sync(void)
 {
+    for (struct vnode *vp = vall; vp != NULL; vp = vp->all_next)
+        vmobj_flush(vp);
     for (struct mount *m = mount_list; m != NULL; m = m->next)
         if (m->ops != NULL && m->ops->sync != NULL)
             m->ops->sync(m);
@@ -1326,6 +1359,7 @@ static void mount_boot(const char *path, const struct fs_type *type, int flags)
 int vfs_init(void)
 {
     static const struct vattr run_attr = { .mask = VA_MODE, .mode = 0755 };
+    static const struct vattr shm_attr = { .mask = VA_MODE, .mode = 01777 };
     struct blk_device *root;
     char source[32];
     int err;
@@ -1344,6 +1378,9 @@ int vfs_init(void)
     /* State of running programs, which only root makes */
     mount_boot("/run", &tmpfs_fs_type, MS_NOSUID);
     vfs_setattr("/run", &run_attr, 1);
+    /* Shared memory with a name (shm_open) */
+    vfs_mkdir("/run/shm", 0777);
+    vfs_setattr("/run/shm", &shm_attr, 1);
 
     return 0;
 }

@@ -64,10 +64,25 @@ static const struct vnode_ops procfs_vnode_ops;
 static const struct vnode_ops procfs_magic_ops;
 static struct pnode root_node = { K_ROOT, 0, 0 };
 
-static const char state_chars[] = { 'R', 'R', 'S', 'T', 'Z', 'X' };
-static const char *const state_names[] = {
-    "R (running)", "R (ready)", "S (sleeping)", "T (stopped)", "Z (zombie)", "X (dead)",
-};
+/* As the process looks like from outside: running if any of its threads is */
+static const char *state_name(const struct process *p)
+{
+    switch (p->state) {
+    case PROC_STOPPED:
+        return "T (stopped)";
+    case PROC_ZOMBIE:
+        return "Z (zombie)";
+    case PROC_DEAD:
+        return "X (dead)";
+    default:
+        break;
+    }
+    for (struct thread *t = p->threads; t != NULL; t = t->next)
+        if (t->state == THREAD_RUNNING || t->state == THREAD_READY)
+            return "R (running)";
+
+    return "S (sleeping)";
+}
 
 static struct process *live_process(pid_t pid)
 {
@@ -493,15 +508,16 @@ static void gen_mounts(struct text *t)
     kfree(path);
 }
 
-static unsigned count_procs(int runnable_only)
+static unsigned count_threads(int runnable_only)
 {
     unsigned n = 0;
 
     for (struct process *p = proc_list; p != NULL; p = p->next_all) {
         if (p->state == PROC_DEAD || p->state == PROC_ZOMBIE || p->pid == 0)
             continue;
-        if (!runnable_only || p->state == PROC_RUNNING || p->state == PROC_READY)
-            n++;
+        for (struct thread *t = p->threads; t != NULL; t = t->next)
+            if (!runnable_only || t->state == THREAD_RUNNING || t->state == THREAD_READY)
+                n++;
     }
 
     return n;
@@ -541,7 +557,7 @@ static void gen_global(struct text *t, int which)
         break;
     }
     case G_LOADAVG:
-        add(t, "0.00 0.00 0.00 %u/%u %d\n", count_procs(1), count_procs(0), last_pid());
+        add(t, "0.00 0.00 0.00 %u/%u %d\n", count_threads(1), count_threads(0), last_pid());
         break;
     case G_MOUNTS:
         gen_mounts(t);
@@ -585,7 +601,7 @@ static int gen_process(struct text *t, struct pnode *n)
                 strcpy(cwd, "?");
             vnode_put(vp);
         }
-        add(t, "Name:\t%s\nUmask:\t%04o\nState:\t%s\n", p->name, p->umask, state_names[p->state]);
+        add(t, "Name:\t%s\nUmask:\t%04o\nState:\t%s\n", p->name, p->umask, state_name(p));
         add(t, "Tgid:\t%d\nPid:\t%d\nPPid:\t%d\n", p->pid, p->pid, p->parent ? p->parent->pid : 0);
         add(t, "Pgid:\t%d\nSid:\t%d\n", p->pgid, p->sid);
         /* The fourth one is the user of file accesses on Linux */
@@ -606,8 +622,9 @@ static int gen_process(struct text *t, struct pnode *n)
                     cgt |= BUTOS_SIGMASK(sig);
             }
             add(t, "SigPnd:\t%08x\nSigBlk:\t%08x\nSigIgn:\t%08x\nSigCgt:\t%08x\n",
-                p->pending, p->blocked, ign, cgt);
+                p->pending, p->threads != NULL ? p->threads->blocked : 0, ign, cgt);
         }
+        add(t, "Threads:\t%d\n", p->nthreads);
         add(t, "Utime:\t%u\nStime:\t%u\n", p->utime, p->stime);
         kfree(cwd);
         break;
@@ -619,9 +636,9 @@ static int gen_process(struct text *t, struct pnode *n)
             tty_nr = p->ctty->rdev;
             tpgid = p->ctty->pgrp;
         }
-        add(t, "%d (%s) %c %d %d %d %u %d 0 0 0 0 0 %u %u %u %u 20 0 1 0 %u %u %u\n", p->pid, p->name,
-            state_chars[p->state], p->parent ? p->parent->pid : 0, p->pgid, p->sid, tty_nr, tpgid,
-            p->utime, p->stime, p->cutime, p->cstime, p->start_tick,
+        add(t, "%d (%s) %c %d %d %d %u %d 0 0 0 0 0 %u %u %u %u 20 0 %d 0 %u %u %u\n", p->pid, p->name,
+            state_name(p)[0], p->parent ? p->parent->pid : 0, p->pgid, p->sid, tty_nr, tpgid,
+            p->utime, p->stime, p->cutime, p->cstime, p->nthreads, p->start_tick,
             p->mm ? (unsigned) (p->mm->resident * 4096) : 0u, p->mm ? (unsigned) p->mm->resident : 0u);
         break;
     }

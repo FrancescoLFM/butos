@@ -21,8 +21,12 @@
 #define ENOTRECOVERABLE 131
 #endif
 
-/* No threads: errno is a plain global */
-extern int errno;
+/* Every thread has its own */
+#ifdef __cplusplus
+extern "C"
+#endif
+int *__errno_location(void);
+#define errno (*__errno_location())
 
 extern char *program_invocation_name;
 extern char *program_invocation_short_name;

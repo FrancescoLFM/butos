@@ -919,6 +919,7 @@ static const struct vnode_ops fat_vnode_ops = {
     .read = fat_read,
     .write = fat_write,
     .truncate = fat_truncate,
+    .cache_pages = 1,
     .readdir = fat_readdir,
     .getattr = fat_getattr,
     .setattr = fat_setattr,

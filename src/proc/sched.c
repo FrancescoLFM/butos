@@ -12,45 +12,45 @@ extern void switch_context(uint32_t *save_esp, uint32_t new_esp);
 volatile int need_resched = 0;
 struct wait_queue poll_wait;
 
-static struct process *idle_proc;
-static struct process *rq_head, *rq_tail;
-/* Auto-reaped process to free once nothing runs on its kernel stack anymore */
-static struct process *reap_pending;
+static struct thread *idle_thread;
+static struct thread *rq_head, *rq_tail;
+/* Thread that ended, to free once nothing runs on its kernel stack anymore */
+static struct thread *reap_pending;
 
-void sched_init(struct process *idle)
+void sched_init(struct thread *idle)
 {
-    idle_proc = idle;
+    idle_thread = idle;
     rq_head = rq_tail = NULL;
 }
 
-void sched_enqueue(struct process *p)
+void sched_enqueue(struct thread *t)
 {
     uint32_t flags = irq_save();
 
-    if (p != idle_proc && p->state != PROC_READY) {
-        p->state = PROC_READY;
-        p->rq_next = NULL;
+    if (t != idle_thread && t->state != THREAD_READY) {
+        t->state = THREAD_READY;
+        t->rq_next = NULL;
         if (rq_tail != NULL)
-            rq_tail->rq_next = p;
+            rq_tail->rq_next = t;
         else
-            rq_head = p;
-        rq_tail = p;
+            rq_head = t;
+        rq_tail = t;
     }
     irq_restore(flags);
 }
 
-static struct process *rq_pop(void)
+static struct thread *rq_pop(void)
 {
-    struct process *p = rq_head;
+    struct thread *t = rq_head;
 
-    if (p != NULL) {
-        rq_head = p->rq_next;
+    if (t != NULL) {
+        rq_head = t->rq_next;
         if (rq_head == NULL)
             rq_tail = NULL;
-        p->rq_next = NULL;
+        t->rq_next = NULL;
     }
 
-    return p;
+    return t;
 }
 
 int sched_has_ready(void)
@@ -60,36 +60,44 @@ int sched_has_ready(void)
 
 void schedule_tail(void)
 {
-    fpu_restore(current->fpu);
-    if (reap_pending != NULL && reap_pending != current) {
-        struct process *p = reap_pending;
+    struct thread *dead = reap_pending;
+
+    fpu_restore(current_thread->fpu);
+    if (dead != NULL) {
+        struct process *p = dead->proc;
+
         reap_pending = NULL;
-        proc_free(p);
+        thread_free(dead);
+        /* It was the last one of a process nobody waits for */
+        if (p->state == PROC_DEAD)
+            proc_free(p);
     }
 }
 
 void schedule(void)
 {
     uint32_t flags = irq_save();
-    struct process *prev = current, *next;
+    struct thread *prev = current_thread, *next;
 
-    if (prev->state == PROC_RUNNING && prev != idle_proc)
+    if (prev->state == THREAD_RUNNING && prev != idle_thread)
         sched_enqueue(prev);
-    if (prev->state == PROC_DEAD)
+    if (prev->state == THREAD_DEAD)
         reap_pending = prev;
 
     next = rq_pop();
     if (next == NULL)
-        next = idle_proc;
+        next = idle_thread;
     need_resched = 0;
-    next->state = PROC_RUNNING;
+    next->state = THREAD_RUNNING;
     next->slice = SCHED_SLICE;
 
     if (next != prev) {
         fpu_save(prev->fpu);
-        current = next;
+        current_thread = next;
+        current = next->proc;
         tss_set_kernel_stack(next->kstack_top);
-        mm_activate(next->mm);
+        gdt_set_tls(next->tls_base);
+        mm_activate(current->mm);
         switch_context(&prev->ctx_esp, next->ctx_esp);
         schedule_tail();
     }
@@ -112,103 +120,122 @@ void sched_idle(void)
 int sleep_on(struct wait_queue *wq, uint32_t timeout)
 {
     uint32_t flags = irq_save();
-    struct process *p = current;
+    struct thread *t = current_thread;
 
-    if (signal_pending(p)) {
+    if (signal_pending(t)) {
         irq_restore(flags);
         return -EINTR;
     }
-    p->state = PROC_SLEEPING;
-    p->sleep_wq = wq;
+    t->state = THREAD_SLEEPING;
+    t->sleep_wq = wq;
     if (wq != NULL) {
-        p->wq_next = wq->head;
-        wq->head = p;
+        t->wq_next = wq->head;
+        wq->head = t;
     }
-    p->timed_out = 0;
-    p->wake_tick = timeout ? ticks + timeout : 0;
-    if (p->wake_tick == 0 && timeout)
-        p->wake_tick = 1;
+    t->timed_out = 0;
+    t->wake_tick = timeout ? ticks + timeout : 0;
+    if (t->wake_tick == 0 && timeout)
+        t->wake_tick = 1;
     schedule();
-    p->wake_tick = 0;
+    t->wake_tick = 0;
     irq_restore(flags);
 
-    if (signal_pending(p))
+    if (signal_pending(t))
         return -EINTR;
-    if (p->timed_out)
+    if (t->timed_out)
         return -ETIMEDOUT;
 
     return 0;
 }
 
-static void wq_remove(struct wait_queue *wq, struct process *p)
+static void wq_remove(struct wait_queue *wq, struct thread *t)
 {
-    struct process **link = &wq->head;
+    struct thread **link = &wq->head;
 
     while (*link != NULL) {
-        if (*link == p) {
-            *link = p->wq_next;
+        if (*link == t) {
+            *link = t->wq_next;
             break;
         }
         link = &(*link)->wq_next;
     }
-    p->wq_next = NULL;
+    t->wq_next = NULL;
 }
 
 void wake_up(struct wait_queue *wq)
 {
     uint32_t flags = irq_save();
-    struct process *p = wq->head;
+    struct thread *t = wq->head;
 
     wq->head = NULL;
-    while (p != NULL) {
-        struct process *next = p->wq_next;
+    while (t != NULL) {
+        struct thread *next = t->wq_next;
 
-        p->wq_next = NULL;
-        p->sleep_wq = NULL;
-        if (p->state == PROC_SLEEPING)
-            sched_enqueue(p);
-        p = next;
+        t->wq_next = NULL;
+        t->sleep_wq = NULL;
+        if (t->state == THREAD_SLEEPING)
+            sched_enqueue(t);
+        t = next;
     }
     irq_restore(flags);
 }
 
-void wake_process(struct process *p)
+void wake_thread(struct thread *t)
 {
     uint32_t flags = irq_save();
 
-    if (p->state == PROC_SLEEPING) {
-        if (p->sleep_wq != NULL)
-            wq_remove(p->sleep_wq, p);
-        p->sleep_wq = NULL;
-        sched_enqueue(p);
+    if (t->state == THREAD_SLEEPING) {
+        if (t->sleep_wq != NULL)
+            wq_remove(t->sleep_wq, t);
+        t->sleep_wq = NULL;
+        sched_enqueue(t);
     }
     irq_restore(flags);
 }
 
+static void check_timeout(struct thread *t)
+{
+    if (t->state == THREAD_SLEEPING && t->wake_tick && (int32_t) (ticks - t->wake_tick) >= 0) {
+        t->timed_out = 1;
+        t->wake_tick = 0;
+        wake_thread(t);
+    }
+}
+
+uint32_t cpu_ticks[3];
+
 void sched_tick(struct trapframe *tf)
 {
-    struct process *p = current;
+    if (current_thread != idle_thread) {
+        struct thread *t = current_thread;
 
-    if (p != idle_proc) {
         if (TF_FROM_USER(tf))
-            p->utime++;
+            current->utime++;
         else
-            p->stime++;
-        if (p->slice == 0 || --p->slice == 0)
+            current->stime++;
+        cpu_ticks[TF_FROM_USER(tf) ? CPU_USER : CPU_SYSTEM]++;
+        t->cputime++;
+        if (t->slice == 0 || --t->slice == 0)
             need_resched = 1;
+    } else {
+        cpu_ticks[CPU_IDLE]++;
     }
 
-    for (p = proc_list; p != NULL; p = p->next_all) {
-        if (p->state == PROC_SLEEPING && p->wake_tick && (int32_t) (ticks - p->wake_tick) >= 0) {
-            p->timed_out = 1;
-            p->wake_tick = 0;
-            wake_process(p);
-        }
+    for (struct process *p = proc_list; p != NULL; p = p->next_all) {
+        for (struct thread *t = p->threads; t != NULL; t = t->next)
+            check_timeout(t);
         if (p->alarm_tick && (int32_t) (ticks - p->alarm_tick) >= 0) {
             p->alarm_tick = 0;
+            if (p->alarm_interval) {
+                p->alarm_tick = ticks + p->alarm_interval;
+                if (p->alarm_tick == 0)
+                    p->alarm_tick = 1;
+            }
             signal_send(p, SIGALRM);
         }
     }
-    if (sched_has_ready() && current == idle_proc)
+    for (struct process *p = kthread_list; p != NULL; p = p->next_all)
+        check_timeout(p->threads);
+    if (sched_has_ready() && current_thread == idle_thread)
         need_resched = 1;
 }

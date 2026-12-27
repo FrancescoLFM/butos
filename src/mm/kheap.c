@@ -65,6 +65,8 @@ static int heap_grow(size_t need)
     if (frame == 0)
         return -1;
     blk = phys_to_virt(frame);
+    /* Not for whoever allocates: see thread_alloc about frames that had code */
+    memset(blk, 0, pages * PAGE_SIZE);
     blk->size = pages * PAGE_SIZE;
     free_insert(blk);
 

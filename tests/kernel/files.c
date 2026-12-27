@@ -140,7 +140,7 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(sc2(dup2, fd, 20), 20);
     CHECK_EQ(sc3(lseek, 20, 0, SEEK_CUR), 100);
     CHECK_EQ(sc3(fcntl, fd, F_DUPFD, 30), 30);
-    CHECK_EQ(sc2(dup2, fd, 64), -EBADF);
+    CHECK_EQ(sc2(dup2, fd, 256), -EBADF);
     CHECK_EQ(sc1(dup, 63), -EBADF);
     sc1(close, 20);
     sc1(close, 30);

@@ -16,6 +16,12 @@
 #define SHEBANG_MAX         128
 #define PHNUM_MAX           32
 
+/* Where programs that can go anywhere (ET_DYN) are loaded. Those without an interpreter are
+   dynamic linkers run by hand, which will load a program there: they go with the libraries,
+   and the heap starts where it leaves room for the program */
+#define PIE_BASE            0x08000000u
+#define HAND_BRK            0x10000000u
+
 /* NUL-separated strings */
 struct strvec {
     char *buf;
@@ -134,16 +140,43 @@ static int shebang_argv(const char *line, const char *path, struct strvec *argv)
     return 0;
 }
 
-static int elf_check(Elf32_Ehdr *eh)
+/* An ELF file to load, the program or its interpreter */
+struct image {
+    struct file *f;
+    uintptr_t bias;         /* added to the addresses of the file */
+    uintptr_t end;          /* of the segments, page aligned */
+    uintptr_t phdr;         /* program headers in memory, 0 if they aren't there */
+    Elf32_Ehdr eh;
+    Elf32_Phdr ph[PHNUM_MAX];
+};
+
+static int elf_check(const Elf32_Ehdr *eh)
 {
     if (eh->e_ident[0] != 0x7F || eh->e_ident[1] != 'E' || eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F')
         return -ENOEXEC;
     if (eh->e_ident[4] != ELFCLASS32 || eh->e_ident[5] != ELFDATA2LSB || eh->e_machine != EM_386 ||
-        eh->e_type != ET_EXEC || eh->e_phentsize != sizeof(Elf32_Phdr) ||
+        (eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_phentsize != sizeof(Elf32_Phdr) ||
         eh->e_phnum == 0 || eh->e_phnum > PHNUM_MAX)
         return -ENOEXEC;
 
     return 0;
+}
+
+static int read_headers(struct image *img)
+{
+    size_t size;
+    ssize_t r = read_at(img->f, 0, &img->eh, sizeof(img->eh));
+    int err;
+
+    if (r != (ssize_t) sizeof(img->eh))
+        return r < 0 ? (int) r : -ENOEXEC;
+    err = elf_check(&img->eh);
+    if (err)
+        return err;
+    size = img->eh.e_phnum * sizeof(Elf32_Phdr);
+    r = read_at(img->f, (off_t) img->eh.e_phoff, img->ph, size);
+
+    return r == (ssize_t) size ? 0 : r < 0 ? (int) r : -ENOEXEC;
 }
 
 static uint32_t elf_prot(uint32_t flags)
@@ -152,57 +185,189 @@ static uint32_t elf_prot(uint32_t flags)
            ((flags & PF_X) ? PROT_EXEC : 0);
 }
 
-/* Maps a PT_LOAD segment into mm and copies its file bytes */
-static int load_segment(struct mm *mm, struct file *f, Elf32_Phdr *ph, uint8_t *chunk)
+/* Copies the bytes of a segment, when its pages can't be those of the file */
+static int copy_segment(struct mm *mm, struct file *f, const Elf32_Phdr *ph, uintptr_t vaddr)
 {
-    uintptr_t start = ALIGN_DOWN(ph->p_vaddr, PAGE_SIZE);
-    uintptr_t end = ALIGN_UP(ph->p_vaddr + ph->p_memsz, PAGE_SIZE);
+    uintptr_t start = ALIGN_DOWN(vaddr, PAGE_SIZE), end = ALIGN_UP(vaddr + ph->p_memsz, PAGE_SIZE);
     uint32_t prot = elf_prot(ph->p_flags);
-    struct vma *v;
-    int err;
-
-    if (ph->p_filesz > ph->p_memsz || ph->p_vaddr < USER_START ||
-        ph->p_vaddr + ph->p_memsz < ph->p_vaddr ||
-        ph->p_vaddr + ph->p_memsz > USER_STACK_TOP - USER_STACK_MAX)
-        return -ENOEXEC;
+    struct vma *v = mm_find_vma(mm, start);
+    uint8_t *chunk;
+    int err = 0;
 
     /* A page shared with the previous segment */
-    v = mm_find_vma(mm, start);
     if (v != NULL) {
-        v->prot |= prot;
-        mm_mprotect(mm, v->start, v->end - v->start, v->prot);
+        prot |= v->prot;
+        mm_mprotect(mm, v->start, v->end - v->start, prot);
         start = v->end;
     }
-    if (start < end) {
-        err = mm_add_vma(mm, start, end, prot, VMA_IMAGE);
-        if (err)
-            return -ENOEXEC;
-    }
-    err = mm_populate(mm, ph->p_vaddr, ph->p_vaddr + ph->p_memsz);
-    if (err)
-        return err;
-
-    for (uint32_t done = 0; done < ph->p_filesz; ) {
+    if (start < end && mm_add_vma(mm, start, end, prot, VMA_IMAGE))
+        return -ENOEXEC;
+    chunk = kalloc(PAGE_SIZE);
+    if (chunk == NULL)
+        return -ENOMEM;
+    for (uint32_t done = 0; done < ph->p_filesz && !err; ) {
         size_t n = MIN(PAGE_SIZE, ph->p_filesz - done);
         ssize_t r = read_at(f, (off_t) (ph->p_offset + done), chunk, n);
 
-        if (r < 0)
-            return (int) r;
-        if ((size_t) r != n)
-            return -ENOEXEC;
-        if (mm_write(mm, ph->p_vaddr + done, chunk, n))
-            return -ENOMEM;
+        if (r != (ssize_t) n)
+            err = r < 0 ? (int) r : -ENOEXEC;
+        else if (mm_write(mm, vaddr + done, chunk, n))
+            err = -ENOMEM;
         done += n;
     }
+    kfree(chunk);
+
+    return err;
+}
+
+/* Zeros from the end of the file bytes to that of their page */
+static int zero_tail(struct mm *mm, uintptr_t from, uintptr_t to)
+{
+    static const uint8_t zeros[256];
+    int err = 0;
+
+    for (; from < to && !err; from += MIN(sizeof(zeros), to - from))
+        err = mm_write(mm, from, zeros, MIN(sizeof(zeros), to - from));
+
+    return err ? -ENOMEM : 0;
+}
+
+/* Maps a PT_LOAD segment into mm: the pages of the file, read when they are needed and shared
+   with whoever runs it too, then zeros */
+static int load_segment(struct mm *mm, struct image *img, const Elf32_Phdr *ph)
+{
+    uintptr_t vaddr = ph->p_vaddr + img->bias;
+    uintptr_t start = ALIGN_DOWN(vaddr, PAGE_SIZE), end = ALIGN_UP(vaddr + ph->p_memsz, PAGE_SIZE);
+    uintptr_t data_end = vaddr + ph->p_filesz, file_end = ALIGN_UP(data_end, PAGE_SIZE);
+    struct vnode *vp = img->f->vnode;
+    int err = 0;
+
+    if (ph->p_filesz > ph->p_memsz || vaddr < USER_START || vaddr + ph->p_memsz < vaddr ||
+        vaddr + ph->p_memsz > USER_STACK_TOP - USER_STACK_MAX || ph->p_offset + ph->p_filesz < ph->p_offset)
+        return -ENOEXEC;
+
+    if (ph->p_filesz == 0) {
+        file_end = start;
+    } else if ((vaddr ^ ph->p_offset) & (PAGE_SIZE - 1) || mm_find_vma(mm, start) != NULL || vp == NULL ||
+               (vp->ops->getpage == NULL && !vp->ops->cache_pages)) {
+        return copy_segment(mm, img->f, ph, vaddr);
+    } else {
+        struct stat st;
+
+        err = vfs_getattr(vp, &st);
+        if (!err && (uint32_t) st.st_size < ph->p_offset + ph->p_filesz)
+            err = -ENOEXEC;
+        if (!err)
+            err = mm_map_image(mm, start, file_end, elf_prot(ph->p_flags), vp, ph->p_offset / PAGE_SIZE);
+        if (!err && ph->p_memsz > ph->p_filesz)
+            err = zero_tail(mm, data_end, MIN(file_end, vaddr + ph->p_memsz));
+    }
+    if (!err && file_end < end && mm_add_vma(mm, file_end, end, elf_prot(ph->p_flags), VMA_IMAGE))
+        err = -ENOEXEC;
+
+    return err;
+}
+
+/* Loads every segment. The bias is there already */
+static int load_image(struct mm *mm, struct image *img)
+{
+    for (int i = 0; i < img->eh.e_phnum; i++) {
+        const Elf32_Phdr *ph = &img->ph[i];
+        uintptr_t end = ALIGN_UP(ph->p_vaddr + img->bias + ph->p_memsz, PAGE_SIZE);
+        int err;
+
+        if (ph->p_type == PT_PHDR)
+            img->phdr = ph->p_vaddr + img->bias;
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+            continue;
+        if (img->phdr == 0 && ph->p_offset == 0)
+            img->phdr = ph->p_vaddr + img->bias + img->eh.e_phoff;
+        err = load_segment(mm, img, ph);
+        if (err)
+            return err;
+        if (end > img->end)
+            img->end = end;
+    }
+    img->eh.e_entry += img->bias;
+    if (img->end == 0 || img->eh.e_entry < USER_START || img->eh.e_entry >= img->end)
+        return -ENOEXEC;
+
+    return 0;
+}
+
+/* Address for an image that can go anywhere, below the other mappings: 0 if there is no room */
+static uintptr_t free_bias(struct mm *mm, const struct image *img)
+{
+    uintptr_t end = 0;
+
+    for (int i = 0; i < img->eh.e_phnum; i++)
+        if (img->ph[i].p_type == PT_LOAD && img->ph[i].p_vaddr + img->ph[i].p_memsz > end)
+            end = img->ph[i].p_vaddr + img->ph[i].p_memsz;
+
+    return end ? mm_find_gap(mm, ALIGN_UP(end, PAGE_SIZE)) : 0;
+}
+
+/* Loads the dynamic linker that the program asks for: *out is NULL if it doesn't */
+static int load_interp(struct mm *mm, const struct image *prog, struct image **out)
+{
+    const Elf32_Phdr *ph = NULL;
+    struct image *img;
+    char *path;
+    int err;
+
+    *out = NULL;
+    for (int i = 0; i < prog->eh.e_phnum && ph == NULL; i++)
+        if (prog->ph[i].p_type == PT_INTERP)
+            ph = &prog->ph[i];
+    if (ph == NULL)
+        return 0;
+    if (ph->p_filesz < 2 || ph->p_filesz > PATH_MAX)
+        return -ENOEXEC;
+    path = kalloc(PATH_MAX);
+    img = kcalloc(1, sizeof(*img));
+    *out = img;
+    if (path == NULL || img == NULL) {
+        kfree(path);
+        return -ENOMEM;
+    }
+    if (read_at(prog->f, (off_t) ph->p_offset, path, ph->p_filesz) != (ssize_t) ph->p_filesz ||
+        path[ph->p_filesz - 1] != '\0')
+        err = -ENOEXEC;
+    else
+        err = vfs_open_exec(path, &img->f);
+    kfree(path);
+    if (!err)
+        err = read_headers(img);
+    if (!err && img->eh.e_type == ET_DYN) {
+        img->bias = free_bias(mm, img);
+        if (img->bias == 0)
+            err = -ENOMEM;
+    }
+
+    return err ? err : load_image(mm, img);
+}
+
+static void image_free(struct image *img)
+{
+    if (img != NULL && img->f != NULL)
+        file_put(img->f);
+    kfree(img);
+}
+
+static int has_interp(const struct image *img)
+{
+    for (int i = 0; i < img->eh.e_phnum; i++)
+        if (img->ph[i].p_type == PT_INTERP)
+            return 1;
 
     return 0;
 }
 
 /* System V initial stack: argc, argv, NULL, envp, NULL, auxv, strings */
-static int build_stack(struct mm *mm, struct strvec *argv, struct strvec *envp,
+static int build_stack(struct mm *mm, const char *path, struct strvec *argv, struct strvec *envp,
                        uint32_t *auxv, int auxc, uintptr_t *sp_out)
 {
-    size_t strings = argv->len + envp->len;
+    size_t strings = argv->len + envp->len + strlen(path) + 1;
     size_t words = 1 + (size_t) argv->count + 1 + (size_t) envp->count + 1 + (size_t) auxc * 2;
     uintptr_t str_base = ALIGN_DOWN(USER_STACK_TOP - 16 - strings, 16);
     uintptr_t sp = ALIGN_DOWN(str_base - words * 4, 16);
@@ -227,14 +392,18 @@ static int build_stack(struct mm *mm, struct strvec *argv, struct strvec *envp,
         addr += strlen(s) + 1;
     }
     table[i++] = 0;
-    for (int k = 0; k < auxc * 2; k++)
-        table[i++] = auxv[k];
+    for (int k = 0; k < auxc; k++) {
+        table[i++] = auxv[k * 2];
+        table[i++] = auxv[k * 2] == AT_EXECFN ? addr : auxv[k * 2 + 1];
+    }
 
     err = mm_write(mm, sp, table, words * 4);
     if (!err && argv->len)
         err = mm_write(mm, str_base, argv->buf, argv->len);
     if (!err && envp->len)
         err = mm_write(mm, str_base + argv->len, envp->buf, envp->len);
+    if (!err)
+        err = mm_write(mm, addr, path, strlen(path) + 1);
     kfree(table);
     *sp_out = sp;
 
@@ -244,16 +413,15 @@ static int build_stack(struct mm *mm, struct strvec *argv, struct strvec *envp,
 static int exec_image(struct process *p, const char *path, struct strvec *argv, struct strvec *envp, int depth)
 {
     char line[SHEBANG_MAX];
-    Elf32_Ehdr eh;
-    Elf32_Phdr ph[PHNUM_MAX];
+    struct image *img = NULL, *interp = NULL;
     struct file *f = NULL;
     struct stat st;
     struct mm *mm = NULL, *old;
-    uint8_t *chunk = NULL;
-    uintptr_t brk = 0, sp, phdr_addr = 0;
+    uintptr_t sp;
     uint32_t auxv[32];
     struct cred cred;
-    int nodump;
+    int nodump, alone = 1;
+    struct thread *t = p == current ? current_thread : p->threads;
     int auxc = 0;
     ssize_t r;
     int err;
@@ -295,70 +463,70 @@ static int exec_image(struct process *p, const char *path, struct strvec *argv, 
         return exec_image(p, argv->buf, argv, envp, depth + 1);
     }
 
-    if ((size_t) r < sizeof(eh)) {
-        err = -ENOEXEC;
-        goto out;
-    }
-    memcpy(&eh, line, sizeof(eh));
-    err = elf_check(&eh);
-    if (err)
-        goto out;
-    r = read_at(f, (off_t) eh.e_phoff, ph, eh.e_phnum * sizeof(Elf32_Phdr));
-    if (r != (ssize_t) (eh.e_phnum * sizeof(Elf32_Phdr))) {
-        err = r < 0 ? (int) r : -ENOEXEC;
-        goto out;
-    }
-
     mm = mm_create();
-    chunk = kalloc(PAGE_SIZE);
-    if (mm == NULL || chunk == NULL) {
+    img = kcalloc(1, sizeof(*img));
+    if (mm == NULL || img == NULL) {
         err = -ENOMEM;
         goto out;
     }
-    for (int i = 0; i < eh.e_phnum; i++) {
-        if (ph[i].p_type == PT_PHDR)
-            phdr_addr = ph[i].p_vaddr;
-        if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0)
-            continue;
-        if (phdr_addr == 0 && ph[i].p_offset == 0)
-            phdr_addr = ph[i].p_vaddr + eh.e_phoff;
-        err = load_segment(mm, f, &ph[i], chunk);
-        if (err)
-            goto out;
-        if (ALIGN_UP(ph[i].p_vaddr + ph[i].p_memsz, PAGE_SIZE) > brk)
-            brk = ALIGN_UP(ph[i].p_vaddr + ph[i].p_memsz, PAGE_SIZE);
-    }
-    if (brk == 0 || eh.e_entry < USER_START || eh.e_entry >= brk) {
-        err = -ENOEXEC;
+    img->f = f;
+    f = NULL;
+    err = read_headers(img);
+    if (err)
         goto out;
+    if (img->eh.e_type == ET_DYN) {
+        img->bias = has_interp(img) ? PIE_BASE : free_bias(mm, img);
+        if (img->bias == 0) {
+            err = -ENOEXEC;
+            goto out;
+        }
     }
-    mm->brk_start = mm->brk = brk;
+    err = load_image(mm, img);
+    if (err)
+        goto out;
+    mm->brk_start = mm->brk = img->eh.e_type == ET_DYN && img->bias != PIE_BASE ? HAND_BRK : img->end;
+    err = load_interp(mm, img, &interp);
+    if (err)
+        goto out;
 
     err = mm_add_vma(mm, USER_STACK_TOP - USER_STACK_MAX, USER_STACK_TOP, PROT_READ | PROT_WRITE, VMA_STACK);
     if (err)
         goto out;
-    if (phdr_addr) {
-        auxv[auxc * 2] = AT_PHDR;       auxv[auxc++ * 2 + 1] = phdr_addr;
+    if (img->phdr) {
+        auxv[auxc * 2] = AT_PHDR;       auxv[auxc++ * 2 + 1] = img->phdr;
         auxv[auxc * 2] = AT_PHENT;      auxv[auxc++ * 2 + 1] = sizeof(Elf32_Phdr);
-        auxv[auxc * 2] = AT_PHNUM;      auxv[auxc++ * 2 + 1] = eh.e_phnum;
+        auxv[auxc * 2] = AT_PHNUM;      auxv[auxc++ * 2 + 1] = img->eh.e_phnum;
     }
     auxv[auxc * 2] = AT_PAGESZ;         auxv[auxc++ * 2 + 1] = PAGE_SIZE;
-    auxv[auxc * 2] = AT_ENTRY;          auxv[auxc++ * 2 + 1] = eh.e_entry;
+    auxv[auxc * 2] = AT_ENTRY;          auxv[auxc++ * 2 + 1] = img->eh.e_entry;
+    if (interp != NULL) {
+        auxv[auxc * 2] = AT_BASE;       auxv[auxc++ * 2 + 1] = interp->bias;
+    }
+    /* From here on the process has only this thread: if it can't start the program, it ends too */
+    if (p == current) {
+        alone = p->nthreads == 1;
+        err = proc_single_thread();
+        if (err)
+            goto out;
+    }
     /* The new identity is needed for the stack, but p gets it only when nothing can fail
        anymore. The set-id bits of a script are ignored: only programs get here */
     cred = p->cred;
     nodump = p->nodump;
-    cred_exec(p, (f->vnode->mnt->flags & MS_NOSUID) ? 0 : st.st_mode, st.st_uid, st.st_gid);
+    cred_exec(p, (img->f->vnode->mnt->flags & MS_NOSUID) ? 0 : st.st_mode, st.st_uid, st.st_gid);
     auxv[auxc * 2] = AT_UID;            auxv[auxc++ * 2 + 1] = p->cred.uid;
     auxv[auxc * 2] = AT_EUID;           auxv[auxc++ * 2 + 1] = p->cred.euid;
     auxv[auxc * 2] = AT_GID;            auxv[auxc++ * 2 + 1] = p->cred.gid;
     auxv[auxc * 2] = AT_EGID;           auxv[auxc++ * 2 + 1] = p->cred.egid;
     auxv[auxc * 2] = AT_SECURE;         auxv[auxc++ * 2 + 1] = (uint32_t) p->nodump;
+    auxv[auxc * 2] = AT_EXECFN;         auxv[auxc++ * 2 + 1] = 0;   /* build_stack knows it */
     auxv[auxc * 2] = AT_NULL;           auxv[auxc++ * 2 + 1] = 0;
-    err = build_stack(mm, argv, envp, auxv, auxc, &sp);
+    err = build_stack(mm, path, argv, envp, auxv, auxc, &sp);
     if (err) {
         p->cred = cred;
         p->nodump = nodump;
+        if (!alone)
+            proc_exit(SIGKILL);
         goto out;
     }
 
@@ -384,22 +552,25 @@ static int exec_image(struct process *p, const char *path, struct strvec *argv, 
             kfree(list);
         }
     }
-    fpu_init_state(p->fpu);
+    fpu_init_state(t->fpu);
     if (p == current)
-        fpu_restore(p->fpu);
+        fpu_restore(t->fpu);
 
-    memset(p->tf, 0, sizeof(*p->tf));
-    p->tf->cs = USER_CS;
-    p->tf->ds = p->tf->es = p->tf->fs = p->tf->gs = p->tf->ss = USER_DS;
-    p->tf->eflags = EFLAGS_IF;
-    p->tf->eip = eh.e_entry;
-    p->tf->useresp = sp;
+    memset(t->tf, 0, sizeof(*t->tf));
+    t->tf->cs = USER_CS;
+    t->tf->ds = t->tf->es = t->tf->fs = t->tf->gs = t->tf->ss = USER_DS;
+    t->tf->eflags = EFLAGS_IF;
+    t->tf->eip = interp != NULL ? interp->eh.e_entry : img->eh.e_entry;
+    t->tf->useresp = sp;
+    t->tls_base = 0;
+    t->clear_tid = NULL;
     err = 0;
 
 out:
     if (mm != NULL)
         mm_destroy(mm);
-    kfree(chunk);
+    image_free(img);
+    image_free(interp);
     if (f != NULL)
         file_put(f);
 

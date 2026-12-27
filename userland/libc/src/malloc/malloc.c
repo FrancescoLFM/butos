@@ -9,6 +9,8 @@
  * end of the heap ("top") is carved for requests no bin satisfies and grows
  * with sbrk; when brk fails, a new region is mapped with mmap. Requests of
  * MMAP_THRESHOLD or more get their own mapping and are unmapped on free.
+ * One lock protects everything: the public functions take it, those that
+ * start with "heap_" want it taken.
  */
 
 #include <stdlib.h>
@@ -17,6 +19,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include "../internal/lock.h"
 
 #define ALIGN           16
 #define HDR             (2 * sizeof(size_t))
@@ -47,6 +50,7 @@ struct chunk {
 #define MEM(c)          ((void *) ((char *) (c) + HDR))
 #define CHUNK(p)        ((struct chunk *) ((char *) (p) - HDR))
 
+volatile int __malloc_lock;
 static struct chunk *bins[NBINS];
 static unsigned int binmap[(NBINS + 31) / 32];
 static struct chunk *top;           /* top chunk, size includes the whole tail */
@@ -272,7 +276,7 @@ static void *mmap_chunk(size_t need, size_t align)
     return MEM(c);
 }
 
-void *malloc(size_t n)
+static void *heap_malloc(size_t n)
 {
     size_t need = request_size(n);
     struct chunk *c;
@@ -302,7 +306,7 @@ void *malloc(size_t n)
     return MEM(c);
 }
 
-void free(void *p)
+static void heap_free(void *p)
 {
     struct chunk *c, *n;
     size_t size;
@@ -342,6 +346,25 @@ void free(void *p)
     bin_insert(c);
 }
 
+void *malloc(size_t n)
+{
+    void *p;
+
+    LOCK(&__malloc_lock);
+    p = heap_malloc(n);
+    UNLOCK(&__malloc_lock);
+    return p;
+}
+
+void free(void *p)
+{
+    if (!p)
+        return;
+    LOCK(&__malloc_lock);
+    heap_free(p);
+    UNLOCK(&__malloc_lock);
+}
+
 void *calloc(size_t m, size_t n)
 {
     void *p;
@@ -367,16 +390,16 @@ size_t malloc_usable_size(void *p)
     return CSIZE(CHUNK(p)) - HDR;
 }
 
-void *realloc(void *p, size_t n)
+static void *heap_realloc(void *p, size_t n)
 {
     struct chunk *c;
     size_t need, size;
     void *q;
 
     if (!p)
-        return malloc(n);
+        return heap_malloc(n);
     if (!n) {
-        free(p);
+        heap_free(p);
         return NULL;
     }
     need = request_size(n);
@@ -421,12 +444,20 @@ void *realloc(void *p, size_t n)
             }
         }
     }
-    q = malloc(n);
+    q = heap_malloc(n);
     if (!q)
         return NULL;
     memcpy(q, p, (size - HDR) < n ? (size - HDR) : n);
-    free(p);
+    heap_free(p);
     return q;
+}
+
+void *realloc(void *p, size_t n)
+{
+    LOCK(&__malloc_lock);
+    p = heap_realloc(p, n);
+    UNLOCK(&__malloc_lock);
+    return p;
 }
 
 void *reallocarray(void *p, size_t m, size_t n)
@@ -438,7 +469,7 @@ void *reallocarray(void *p, size_t m, size_t n)
     return realloc(p, m * n);
 }
 
-int posix_memalign(void **res, size_t align, size_t n)
+static int heap_memalign(void **res, size_t align, size_t n)
 {
     size_t need;
     char *p;
@@ -447,7 +478,7 @@ int posix_memalign(void **res, size_t align, size_t n)
     if (align < sizeof(void *) || (align & (align - 1)))
         return EINVAL;
     if (align <= ALIGN) {
-        if (!(*res = malloc(n)))
+        if (!(*res = heap_malloc(n)))
             return ENOMEM;
         return 0;
     }
@@ -459,7 +490,7 @@ int posix_memalign(void **res, size_t align, size_t n)
             return ENOMEM;
         return 0;
     }
-    p = malloc(need + align + MINCHUNK);
+    p = heap_malloc(need + align + MINCHUNK);
     if (!p)
         return ENOMEM;
     c = CHUNK(p);
@@ -488,11 +519,21 @@ int posix_memalign(void **res, size_t align, size_t n)
         c->size = lead | F_INUSE | (c->size & F_PINUSE);
         /* `a` follows an in-use chunk, so freeing `c` coalesces correctly */
         a->size |= F_PINUSE;
-        free(MEM(c));
+        heap_free(MEM(c));
         split(a, need);
         *res = MEM(a);
     }
     return 0;
+}
+
+int posix_memalign(void **res, size_t align, size_t n)
+{
+    int err;
+
+    LOCK(&__malloc_lock);
+    err = heap_memalign(res, align, n);
+    UNLOCK(&__malloc_lock);
+    return err;
 }
 
 void *aligned_alloc(size_t align, size_t n)

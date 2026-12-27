@@ -2,6 +2,10 @@
 
 #include <unistd.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include "../internal/syscall.h"
 
@@ -60,10 +64,37 @@ int mprotect(void *addr, size_t len, int prot)
 
 int msync(void *addr, size_t len, int flags)
 {
-    (void) addr;
-    (void) len;
-    (void) flags;
+    return __sc3(SYS_msync, addr, len, flags);
+}
+
+/* /run/shm is a tmpfs directory where everybody can create files */
+static int shm_path(char *buf, size_t size, const char *name)
+{
+    while (*name == '/')
+        name++;
+    if (!*name || strchr(name, '/')) {
+        errno = EINVAL;
+        return -1;
+    }
+    if ((size_t) snprintf(buf, size, "/run/shm/%s", name) >= size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     return 0;
+}
+
+int shm_open(const char *name, int flags, mode_t mode)
+{
+    char path[NAME_MAX + 16];
+
+    return shm_path(path, sizeof path, name) ? -1 : open(path, flags | O_CLOEXEC | O_NOFOLLOW, mode);
+}
+
+int shm_unlink(const char *name)
+{
+    char path[NAME_MAX + 16];
+
+    return shm_path(path, sizeof path, name) ? -1 : unlink(path);
 }
 
 int mlock(const void *addr, size_t len)

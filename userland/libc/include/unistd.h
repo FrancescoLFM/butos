@@ -21,6 +21,8 @@ __BEGIN_DECLS
 #define _POSIX_TIMERS           200809L
 #define _POSIX_MONOTONIC_CLOCK  200809L
 #define _POSIX_SPAWN            200809L
+/* The *_r functions; there are no threads (see <pthread.h>) */
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
 #define _POSIX_MAPPED_FILES     200809L
 #define _POSIX2_C_BIND          200809L
 #define _POSIX2_C_DEV           200809L
@@ -56,6 +58,7 @@ __b_noreturn void _exit(int);
 
 pid_t   getpid(void);
 pid_t   getppid(void);
+pid_t   gettid(void);
 pid_t   getpgrp(void);
 pid_t   getpgid(pid_t);
 int     setpgid(pid_t, pid_t);

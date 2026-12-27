@@ -534,22 +534,24 @@ wint_t fgetwc(FILE *f)
     mbstate_t st = { 0, 0 };
     char c;
     wchar_t wc;
+    wint_t res = WEOF;
+    size_t r;
     int ch;
 
-    for (;;) {
-        size_t r;
+    flockfile(f);
+    do {
         ch = fgetc(f);
         if (ch == EOF)
-            return WEOF;
+            break;
         c = (char) ch;
         r = mbrtowc(&wc, &c, 1, &st);
-        if (r == (size_t) -1) {
+        if (r == (size_t) -1)
             errno = EILSEQ;
-            return WEOF;
-        }
-        if (r != (size_t) -2)
-            return (wint_t) wc;
-    }
+        else if (r != (size_t) -2)
+            res = (wint_t) wc;
+    } while (r == (size_t) -2);
+    funlockfile(f);
+    return res;
 }
 
 wint_t getwc(FILE *f)

@@ -38,7 +38,7 @@
 /* Butos limits */
 #define ARG_MAX         131072
 #define CHILD_MAX       64
-#define OPEN_MAX        64
+#define OPEN_MAX        256
 #define LINK_MAX        1
 #define MAX_CANON       255
 #define MAX_INPUT       255
@@ -52,6 +52,9 @@
 #define NGROUPS_MAX     32
 #define IOV_MAX         1024
 #define SYMLOOP_MAX     8
+#define PTHREAD_KEYS_MAX                128
+#define PTHREAD_DESTRUCTOR_ITERATIONS   4
+#define PTHREAD_STACK_MIN               16384
 #define TZNAME_MAX      6
 #define RE_DUP_MAX      255
 #define PAGESIZE        4096

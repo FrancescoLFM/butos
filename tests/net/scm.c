@@ -1,6 +1,7 @@
 /* Open files passed over AF_UNIX sockets (SCM_RIGHTS) */
 
 #include "net.h"
+#include <limits.h>
 #include <sys/un.h>
 #include <sys/stat.h>
 
@@ -159,7 +160,7 @@ static void test_errors(void)
     char control[64] __attribute__((aligned(4))) = { 0 };
     struct cmsghdr *c = (struct cmsghdr *) control;
     struct msghdr m;
-    int sv[2], bad[2] = { 0, 60 }, many[SCM_MAX_FD], got[SCM_MAX_FD], u, n, before = next_fd();
+    int sv[2], bad[2] = { 0, 60 }, many[SCM_MAX_FD], got[SCM_MAX_FD], u, n, before = next_fd(), first, last;
     char data[8];
 
     CHECK_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv), 0);
@@ -189,9 +190,14 @@ static void test_errors(void)
     CHECK_EQ(recv_fds(sv[1], data, 8, got, 4, &n, 0), 0);
     CHECK_EQ(n, 1);
     close(got[0]);
+    first = last = dup(sv[0]);
+    while (last < OPEN_MAX - 50)
+        last = dup(sv[0]);
     CHECK_EQ(recv_fds(sv[1], data, 8, got, SCM_MAX_FD, &n, 0), 2);
     CHECK(n > 40 && n < SCM_MAX_FD);
     CHECK(last_flags & MSG_CTRUNC);
+    while (last >= first)
+        close(last--);
     while (n > 0)
         close(got[--n]);
     close(sv[0]);

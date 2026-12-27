@@ -40,6 +40,27 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(alarms, 1);
     CHECK(elapsed >= 900 && elapsed < 1600);
 
+    /* An interval timer */
+    {
+        struct itimerval v = { { 0, 20000 }, { 0, 50000 } }, old;
+
+        alarms = 0;
+        CHECK_EQ(sc3(setitimer, ITIMER_REAL, &v, 0), 0);
+        while (alarms < 5)
+            sc0(pause);
+        CHECK_EQ(sc2(getitimer, ITIMER_REAL, &old), 0);
+        CHECK_EQ(old.it_interval.tv_usec, 20000);
+        CHECK(old.it_value.tv_sec == 0 && old.it_value.tv_usec > 0 && old.it_value.tv_usec <= 20000);
+        v.it_value.tv_usec = 0;
+        CHECK_EQ(sc3(setitimer, ITIMER_REAL, &v, &old), 0);
+        CHECK_EQ(sc2(getitimer, ITIMER_REAL, &old), 0);
+        CHECK(old.it_value.tv_sec == 0 && old.it_value.tv_usec == 0 && old.it_interval.tv_usec == 0);
+        v.it_value.tv_usec = 1000000;
+        CHECK_EQ(sc3(setitimer, ITIMER_REAL, &v, 0), -EINVAL);
+        CHECK_EQ(sc3(setitimer, ITIMER_PROF, &v, 0), -EINVAL);
+        alarms = 1;
+    }
+
     /* alarm returns the seconds left, 0 cancels */
     CHECK_EQ(sc1(alarm, 5), 0);
     CHECK_EQ(sc1(alarm, 0), 5);

@@ -7,6 +7,8 @@
 #define MAX_FRAMES  (DIRECT_MAP_SIZE / PAGE_SIZE)
 
 static uint32_t bitmap[MAX_FRAMES / 32];
+/* Users of each allocated frame: page tables of several processes, objects (mm/vmobj.c) */
+static uint32_t refs[MAX_FRAMES];
 static size_t total_frames;
 static size_t free_frames;
 /* Lowest frame that may be free */
@@ -20,6 +22,7 @@ static force_inline int frame_used(size_t f)
 static force_inline void frame_set(size_t f)
 {
     bitmap[f / 32] |= 1u << (f % 32);
+    refs[f] = 1;
 }
 
 static force_inline void frame_clear(size_t f)
@@ -128,12 +131,28 @@ void pmm_free_contig(uintptr_t frame, size_t n)
     for (size_t f = first; f < first + n; f++) {
         if (f >= total_frames || !frame_used(f))
             panic("pmm_free: frame 0x%x is not allocated", f * PAGE_SIZE);
+        if (--refs[f] > 0)
+            continue;
         frame_clear(f);
         free_frames++;
+        if (f < hint)
+            hint = f;
     }
-    if (first < hint)
-        hint = first;
     irq_restore(flags);
+}
+
+void pmm_ref(uintptr_t frame)
+{
+    uint32_t flags = irq_save();
+
+    KASSERT(frame / PAGE_SIZE < total_frames && frame_used(frame / PAGE_SIZE));
+    refs[frame / PAGE_SIZE]++;
+    irq_restore(flags);
+}
+
+uint32_t pmm_refs(uintptr_t frame)
+{
+    return refs[frame / PAGE_SIZE];
 }
 
 size_t pmm_total_frames(void)

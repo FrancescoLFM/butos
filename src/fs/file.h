@@ -16,7 +16,7 @@
  * system call layer copies from/to user memory.
  */
 
-#define OPEN_MAX    64
+#define OPEN_MAX    256
 
 struct file;
 struct stat;
@@ -36,6 +36,9 @@ struct file_ops {
     int (*stat)(struct file *f, struct stat *st);
     int (*truncate)(struct file *f, off_t length);
     int (*fsync)(struct file *f);
+    /* Devices with memory of their own: physical address (page aligned) of the len bytes at
+       off, mapped shared into the process. Without it only regular files can be mapped */
+    int (*mmap)(struct file *f, off_t off, size_t len, uintptr_t *phys);
     /* Last reference dropped */
     void (*close)(struct file *f);
 };
@@ -64,13 +67,18 @@ struct process;
 struct file *file_alloc(const struct file_ops *ops, int flags, mode_t mode, void *priv, const char *path);
 struct file *file_get(struct file *f);
 void file_put(struct file *f);
-/* Whether lseek works on it (regular files, directories, block devices) */
+/* Whether lseek works on it (regular files, directories, block devices, devices with memory) */
 int file_seekable(struct file *f);
 
 /* Lowest free descriptor >= minfd of p bound to f (takes the reference), or -EMFILE */
 int fd_install(struct process *p, struct file *f, int minfd, int cloexec);
-/* Description behind fd of the running process, NULL if not open */
+/* Description behind fd of the running process, NULL if not open. It can be used until the end of
+   the system call, also after a sleep in which another thread closes fd */
 struct file *fd_get(int fd);
+/* The same, only until the next sleep */
+struct file *fd_peek(int fd);
+/* End of the system call: drops what fd_get has kept open */
+void fd_drop_held(void);
 int fd_close(struct process *p, int fd);
 void fd_close_all(struct process *p);
 void fd_close_on_exec(struct process *p);

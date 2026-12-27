@@ -1,4 +1,4 @@
-/* stdio character, block and line I/O, positioning */
+/* stdio character, block and line I/O, positioning (locked_*: with the stream locked) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,12 +10,17 @@
 
 int fgetc(FILE *f)
 {
-    return getc_fast(f);
+    int c;
+
+    FLOCK(f);
+    c = getc_fast(f);
+    FUNLOCK(f);
+    return c;
 }
 
 int getc(FILE *f)
 {
-    return getc_fast(f);
+    return fgetc(f);
 }
 
 int getc_unlocked(FILE *f)
@@ -25,7 +30,7 @@ int getc_unlocked(FILE *f)
 
 int getchar(void)
 {
-    return getc_fast(stdin);
+    return fgetc(stdin);
 }
 
 int getchar_unlocked(void)
@@ -33,7 +38,7 @@ int getchar_unlocked(void)
     return getc_fast(stdin);
 }
 
-int ungetc(int c, FILE *f)
+static int locked_ungetc(int c, FILE *f)
 {
     unsigned char *base;
 
@@ -49,12 +54,23 @@ int ungetc(int c, FILE *f)
         if (f->rpos <= base - UNGET)
             return EOF;
         *--f->rpos = (unsigned char) c;
+        f->flags &= ~F_WINDOW;
     }
     f->flags &= ~F_EOF;
     return (unsigned char) c;
 }
 
-int fputc(int c, FILE *f)
+int ungetc(int c, FILE *f)
+{
+    int r;
+
+    FLOCK(f);
+    r = locked_ungetc(c, f);
+    FUNLOCK(f);
+    return r;
+}
+
+static int locked_fputc(int c, FILE *f)
 {
     unsigned char ch = (unsigned char) c;
 
@@ -65,6 +81,16 @@ int fputc(int c, FILE *f)
     return __fwritex(&ch, 1, f) == 1 ? ch : EOF;
 }
 
+int fputc(int c, FILE *f)
+{
+    int r;
+
+    FLOCK(f);
+    r = locked_fputc(c, f);
+    FUNLOCK(f);
+    return r;
+}
+
 int putc(int c, FILE *f)
 {
     return fputc(c, f);
@@ -72,7 +98,7 @@ int putc(int c, FILE *f)
 
 int putc_unlocked(int c, FILE *f)
 {
-    return fputc(c, f);
+    return locked_fputc(c, f);
 }
 
 int putchar(int c)
@@ -82,20 +108,27 @@ int putchar(int c)
 
 int putchar_unlocked(int c)
 {
-    return fputc(c, stdout);
+    return locked_fputc(c, stdout);
 }
 
 int fputs(const char *s, FILE *f)
 {
-    size_t n = strlen(s);
-    return __fwritex((const unsigned char *) s, n, f) == n ? 0 : EOF;
+    size_t n = strlen(s), done;
+
+    FLOCK(f);
+    done = __fwritex((const unsigned char *) s, n, f);
+    FUNLOCK(f);
+    return done == n ? 0 : EOF;
 }
 
 int puts(const char *s)
 {
-    if (fputs(s, stdout) == EOF || fputc('\n', stdout) == EOF)
-        return EOF;
-    return 0;
+    int r;
+
+    FLOCK(stdout);
+    r = fputs(s, stdout) == EOF || fputc('\n', stdout) == EOF ? EOF : 0;
+    FUNLOCK(stdout);
+    return r;
 }
 
 int getw(FILE *f)
@@ -120,10 +153,13 @@ size_t fwrite(const void *restrict p, size_t size, size_t n, FILE *restrict f)
         errno = EOVERFLOW;
         return 0;
     }
-    return __fwritex(p, total, f) / size;
+    FLOCK(f);
+    total = __fwritex(p, total, f);
+    FUNLOCK(f);
+    return total / size;
 }
 
-size_t fread(void *restrict p, size_t size, size_t n, FILE *restrict f)
+static size_t locked_fread(void *restrict p, size_t size, size_t n, FILE *restrict f)
 {
     unsigned char *d = p;
     size_t total = size * n, left = total;
@@ -151,8 +187,8 @@ size_t fread(void *restrict p, size_t size, size_t n, FILE *restrict f)
     while (left) {
         if (f->flags & F_EOF)
             break;
-        if (left >= RBUFSIZE(f) && RBUFSIZE(f) > 1) {
-            /* large reads bypass the buffer */
+        if (left >= RBUFSIZE(f)) {
+            /* large reads bypass the buffer, as all those of unbuffered streams do */
             size_t r;
             if (f == stdin)
                 fflush(stdout);
@@ -180,7 +216,17 @@ size_t fread(void *restrict p, size_t size, size_t n, FILE *restrict f)
     return (total - left) / size;
 }
 
-char *fgets(char *restrict s, int n, FILE *restrict f)
+size_t fread(void *restrict p, size_t size, size_t n, FILE *restrict f)
+{
+    size_t r;
+
+    FLOCK(f);
+    r = locked_fread(p, size, n, f);
+    FUNLOCK(f);
+    return r;
+}
+
+static char *locked_fgets(char *restrict s, int n, FILE *restrict f)
 {
     char *p = s;
 
@@ -225,7 +271,17 @@ char *fgets(char *restrict s, int n, FILE *restrict f)
     return s;
 }
 
-ssize_t getdelim(char **restrict lineptr, size_t *restrict size, int delim, FILE *restrict f)
+char *fgets(char *restrict s, int n, FILE *restrict f)
+{
+    char *r;
+
+    FLOCK(f);
+    r = locked_fgets(s, n, f);
+    FUNLOCK(f);
+    return r;
+}
+
+static ssize_t locked_getdelim(char **restrict lineptr, size_t *restrict size, int delim, FILE *restrict f)
 {
     size_t len = 0;
 
@@ -282,12 +338,22 @@ ssize_t getdelim(char **restrict lineptr, size_t *restrict size, int delim, FILE
     return (ssize_t) len;
 }
 
+ssize_t getdelim(char **restrict lineptr, size_t *restrict size, int delim, FILE *restrict f)
+{
+    ssize_t r;
+
+    FLOCK(f);
+    r = locked_getdelim(lineptr, size, delim, f);
+    FUNLOCK(f);
+    return r;
+}
+
 ssize_t getline(char **restrict lineptr, size_t *restrict size, FILE *restrict f)
 {
     return getdelim(lineptr, size, '\n', f);
 }
 
-int fseeko(FILE *f, off_t off, int whence)
+static int locked_fseeko(FILE *f, off_t off, int whence)
 {
     if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
         errno = EINVAL;
@@ -295,6 +361,16 @@ int fseeko(FILE *f, off_t off, int whence)
     }
     if (whence == SEEK_CUR && f->rpos)
         off -= (off_t) (f->rend - f->rpos);
+    if ((f->flags & F_WINDOW) && f->rpos && whence != SEEK_END) {
+        /* back from the end of the buffer */
+        off_t back = whence == SEEK_CUR ? -off : f->pos - off;
+
+        if (back >= 0 && back <= (off_t) (f->rend - RBUF(f))) {
+            f->rpos = f->rend - back;
+            f->flags &= ~F_EOF;
+            return 0;
+        }
+    }
     if (f->wend && f->wpos != f->wbase && __fflush_one(f))
         return -1;
     f->wbase = f->wpos = f->wend = NULL;
@@ -305,12 +381,22 @@ int fseeko(FILE *f, off_t off, int whence)
     return 0;
 }
 
+int fseeko(FILE *f, off_t off, int whence)
+{
+    int r;
+
+    FLOCK(f);
+    r = locked_fseeko(f, off, whence);
+    FUNLOCK(f);
+    return r;
+}
+
 int fseek(FILE *f, long off, int whence)
 {
     return fseeko(f, (off_t) off, whence);
 }
 
-off_t ftello(FILE *f)
+static off_t locked_ftello(FILE *f)
 {
     off_t pos;
 
@@ -320,6 +406,8 @@ off_t ftello(FILE *f)
     }
     if ((f->flags & F_APP) && f->wend && f->wpos != f->wbase)
         pos = f->seek(f, 0, SEEK_END);
+    else if (f->flags & F_POS)
+        pos = f->pos;
     else
         pos = f->seek(f, 0, SEEK_CUR);
     if (pos < 0)
@@ -329,6 +417,16 @@ off_t ftello(FILE *f)
     else if (f->wend)
         pos += (off_t) (f->wpos - f->wbase);
     return pos;
+}
+
+off_t ftello(FILE *f)
+{
+    off_t r;
+
+    FLOCK(f);
+    r = locked_ftello(f);
+    FUNLOCK(f);
+    return r;
 }
 
 long ftell(FILE *f)
@@ -343,8 +441,10 @@ long ftell(FILE *f)
 
 void rewind(FILE *f)
 {
+    FLOCK(f);
     fseeko(f, 0, SEEK_SET);
     f->flags &= ~F_ERR;
+    FUNLOCK(f);
 }
 
 int fgetpos(FILE *restrict f, fpos_t *restrict pos)

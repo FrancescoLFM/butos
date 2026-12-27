@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <signal.h>
+#include <limits.h>
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <sys/resource.h>
@@ -11,16 +12,6 @@
 #include <sys/butos.h>
 #include <sched.h>
 #include "../internal/syscall.h"
-
-pid_t fork(void)
-{
-    return __sc0(SYS_fork);
-}
-
-pid_t vfork(void)
-{
-    return fork();
-}
 
 int execve(const char *path, char *const argv[], char *const envp[])
 {
@@ -87,6 +78,11 @@ int waitid(idtype_t type, id_t id, siginfo_t *info, int options)
 pid_t getpid(void)
 {
     return __syscall0(SYS_getpid);
+}
+
+pid_t gettid(void)
+{
+    return __syscall0(SYS_gettid);
 }
 
 pid_t getppid(void)
@@ -307,7 +303,7 @@ int getrlimit(int res, struct rlimit *rl)
         rl->rlim_cur = rl->rlim_max = 8UL << 20;
         break;
     case RLIMIT_NOFILE:
-        rl->rlim_cur = rl->rlim_max = 64;
+        rl->rlim_cur = rl->rlim_max = OPEN_MAX;
         break;
     case RLIMIT_CORE:
         rl->rlim_cur = rl->rlim_max = 0;

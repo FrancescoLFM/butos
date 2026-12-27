@@ -9,6 +9,7 @@
 #define USER_CS         0x1B
 #define USER_DS         0x23
 #define TSS_SEL         0x28
+#define USER_TLS        0x33    /* %gs of the threads that asked for one: base chosen by them */
 
 #define EFLAGS_IF       0x00000200
 /* Flags user code may change (CF PF AF ZF SF TF DF OF AC) */

@@ -515,12 +515,17 @@ input_failure:
 
 int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap)
 {
-    return do_scanf(f, fmt, ap);
+    int r;
+
+    FLOCK(f);
+    r = do_scanf(f, fmt, ap);
+    FUNLOCK(f);
+    return r;
 }
 
 int vscanf(const char *restrict fmt, va_list ap)
 {
-    return do_scanf(stdin, fmt, ap);
+    return vfscanf(stdin, fmt, ap);
 }
 
 int fscanf(FILE *restrict f, const char *restrict fmt, ...)
@@ -529,7 +534,7 @@ int fscanf(FILE *restrict f, const char *restrict fmt, ...)
     int r;
 
     va_start(ap, fmt);
-    r = do_scanf(f, fmt, ap);
+    r = vfscanf(f, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -540,7 +545,7 @@ int scanf(const char *restrict fmt, ...)
     int r;
 
     va_start(ap, fmt);
-    r = do_scanf(stdin, fmt, ap);
+    r = vfscanf(stdin, fmt, ap);
     va_end(ap);
     return r;
 }

@@ -12,6 +12,7 @@ PHDRS
 {
     text PT_LOAD FILEHDR PHDRS FLAGS(5);    /* R X */
     data PT_LOAD FLAGS(6);                  /* R W */
+    tls PT_TLS FLAGS(4);                    /* initial values of the __thread variables */
 }
 
 SECTIONS
@@ -31,6 +32,9 @@ SECTIONS
     .eh_frame : { KEEP(*(.eh_frame)) } :text
 
     . = ALIGN(0x1000);
+
+    .tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) } :data :tls
+    .tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) } :data :tls
 
     .preinit_array : {
         PROVIDE_HIDDEN(__preinit_array_start = .);

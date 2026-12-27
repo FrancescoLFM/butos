@@ -139,6 +139,68 @@ static void data_file(void)
     fclose(f);
 }
 
+/* Random operations on a stream, compared with the same ones on an array */
+static void model(void)
+{
+    static unsigned char m[20000], buf[6000];
+    FILE *f = fopen("/tmp/model", "w+");
+    long pos = 0;
+    int size = 15000, writing = 0;
+
+    CHECK(f != NULL, "open");
+    srand(7);
+    for (int i = 0; i < size; i++)
+        m[i] = (unsigned char) rand();
+    CHECK(fwrite(m, 1, (size_t) size, f) == (size_t) size && fseek(f, 0, SEEK_SET) == 0, "fill");
+    for (int i = 0; i < 40000; i++) {
+        int op = rand() % 10, n = rand() % (rand() % 20 ? 50 : 6000), c;
+        long to;
+
+        /* Between reading and writing there must be a seek */
+        if (op < 4 || op >= 8 || (op < 8 && writing != (op == 7))) {
+            to = op & 1 ? pos + rand() % 200 - 100 : rand() % (size + 1);
+            if (to < 0 || to > size)
+                to = size / 2;
+            if (op == 8)
+                CHECK(fseek(f, to - size, SEEK_END) == 0, "SEEK_END");
+            else if (op & 1)
+                CHECK(fseek(f, to - pos, SEEK_CUR) == 0, "SEEK_CUR");
+            else
+                CHECK(fseek(f, to, SEEK_SET) == 0, "SEEK_SET");
+            pos = to;
+            writing = op == 7;
+        }
+        if (op == 7) {
+            n = n > 20000 - pos ? 20000 - (int) pos : n;
+            for (int j = 0; j < n; j++)
+                buf[j] = m[pos + j] = (unsigned char) rand();
+            CHECK((int) fwrite(buf, 1, (size_t) n, f) == n, "fwrite");
+            pos += n;
+            size = pos > size ? (int) pos : size;
+        } else if (op == 6) {
+            c = getc(f);
+            CHECK(pos == size ? c == EOF : c == m[pos], "getc at %ld", pos);
+            if (c != EOF) {
+                pos++;
+                /* Another byte in its place: it is only read once */
+                if (n & 1) {
+                    ungetc(c ^ 1, f);
+                    CHECK(ftell(f) == pos - 1 && getc(f) == (c ^ 1), "ungetc");
+                }
+            }
+        } else {
+            int want = n > size - pos ? size - (int) pos : n;
+
+            CHECK((int) fread(buf, 1, (size_t) n, f) == want && !memcmp(buf, m + pos, (size_t) want), "fread %d at %ld", n, pos);
+            pos += want;
+        }
+        CHECK(ftell(f) == pos, "ftell: %ld, not %ld", ftell(f), pos);
+        if (t_failed)
+            break;
+    }
+    fclose(f);
+}
+
 int main(void)
 {
     const char *dir = access("/tmp", W_OK) == 0 ? "/tmp" : ".";
@@ -151,5 +213,6 @@ int main(void)
     data_file();
     unlink(path);
     unlink(path2);
+    model();
     return t_done("stdio");
 }

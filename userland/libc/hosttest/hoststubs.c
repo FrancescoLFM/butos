@@ -16,7 +16,14 @@
 #include <sys/wait.h>
 #include <time.h>
 
-int b_errno;
+static int b_errno;
+
+int *b___errno_location(void);
+int *b___errno_location(void)
+{
+    return &b_errno;
+}
+
 char **b_environ;
 char *b___progname = "hosttest";
 

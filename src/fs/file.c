@@ -47,7 +47,8 @@ void file_put(struct file *f)
 
 int file_seekable(struct file *f)
 {
-    return S_ISREG(f->mode) || S_ISDIR(f->mode) || S_ISBLK(f->mode) || S_ISLNK(f->mode);
+    return S_ISREG(f->mode) || S_ISDIR(f->mode) || S_ISBLK(f->mode) || S_ISLNK(f->mode) ||
+           f->ops->mmap != NULL;
 }
 
 int fd_install(struct process *p, struct file *f, int minfd, int cloexec)
@@ -63,12 +64,40 @@ int fd_install(struct process *p, struct file *f, int minfd, int cloexec)
     return -EMFILE;
 }
 
-struct file *fd_get(int fd)
+struct file *fd_peek(int fd)
 {
     if (fd < 0 || fd >= OPEN_MAX)
         return NULL;
 
     return current->fds.files[fd];
+}
+
+struct file *fd_get(int fd)
+{
+    struct file *f = fd_peek(fd);
+    struct thread *t = current_thread;
+
+    if (f == NULL || current->nthreads == 1)
+        return f;
+    if (t->nheld == t->held_max) {
+        struct file **held = krealloc(t->held, (size_t) (t->held_max + 4) * sizeof(*held));
+
+        if (held == NULL)
+            return NULL;
+        t->held = held;
+        t->held_max += 4;
+    }
+    t->held[t->nheld++] = file_get(f);
+
+    return f;
+}
+
+void fd_drop_held(void)
+{
+    struct thread *t = current_thread;
+
+    while (t->nheld > 0)
+        file_put(t->held[--t->nheld]);
 }
 
 int fd_close(struct process *p, int fd)

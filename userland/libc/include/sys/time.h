@@ -13,14 +13,7 @@ struct timezone {
     int tz_dsttime;
 };
 
-#define ITIMER_REAL     0
-#define ITIMER_VIRTUAL  1
-#define ITIMER_PROF     2
 
-struct itimerval {
-    struct timeval it_interval;
-    struct timeval it_value;
-};
 
 int gettimeofday(struct timeval *__b_restrict, void *__b_restrict);
 int settimeofday(const struct timeval *, const struct timezone *);

@@ -1,5 +1,5 @@
-# Kernel context switch. A suspended process keeps its callee-saved
-# registers on its kernel stack and the stack pointer in struct process.
+# Kernel context switch. A suspended thread keeps its callee-saved
+# registers on its kernel stack and the stack pointer in struct thread.
 
     .code32
     .text
@@ -21,9 +21,12 @@ switch_context:
     pop     %ebp
     ret
 
-# First return of a new process (fork, init): its kernel stack holds a
-# trapframe right above this return address
+# First return of a new thread (fork, thread_create, init): its kernel stack
+# holds a trapframe right above this return address
     .global fork_trampoline
 fork_trampoline:
     call    schedule_tail
+    push    %esp
+    call    return_to_user
+    add     $4, %esp
     jmp     trap_return

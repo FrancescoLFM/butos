@@ -9,6 +9,7 @@
 #define ELFCLASS32      1
 #define ELFDATA2LSB     1
 #define ET_EXEC         2
+#define ET_DYN          3       /* can be loaded anywhere */
 #define EM_386          3
 
 #define PT_NULL         0
@@ -26,12 +27,14 @@
 #define AT_PHENT        4
 #define AT_PHNUM        5
 #define AT_PAGESZ       6
+#define AT_BASE         7       /* where the dynamic linker is */
 #define AT_ENTRY        9
 #define AT_UID          11
 #define AT_EUID         12
 #define AT_GID          13
 #define AT_EGID         14
 #define AT_SECURE       23      /* the program has more privileges than whoever started it */
+#define AT_EXECFN       31      /* path of the program */
 
 typedef struct {
     uint8_t  e_ident[EI_NIDENT];

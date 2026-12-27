@@ -158,7 +158,7 @@ long sys_poll(void *ufds, unsigned int nfds, int timeout)
             fds[i].revents = 0;
             if (fds[i].fd < 0)
                 continue;
-            f = fd_get(fds[i].fd);
+            f = fd_peek(fds[i].fd);
             if (f == NULL)
                 fds[i].revents = POLLNVAL;
             else if (f->ops->poll != NULL)

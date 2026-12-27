@@ -18,7 +18,7 @@ int clock_settime(clockid_t clk, const struct timespec *ts)
 
 int clock_getres(clockid_t clk, struct timespec *ts)
 {
-    if (clk < 0 || clk > CLOCK_PROCESS_CPUTIME_ID) {
+    if (clk < 0 || clk > CLOCK_THREAD_CPUTIME_ID) {
         errno = EINVAL;
         return -1;
     }
@@ -137,41 +137,25 @@ unsigned alarm(unsigned sec)
 
 int getitimer(int which, struct itimerval *v)
 {
-    if (which != ITIMER_REAL) {
-        errno = EINVAL;
-        return -1;
-    }
-    v->it_interval.tv_sec = v->it_interval.tv_usec = 0;
-    v->it_value.tv_usec = 0;
-    v->it_value.tv_sec = alarm(0);
-    if (v->it_value.tv_sec)
-        alarm((unsigned) v->it_value.tv_sec);
-    return 0;
+    return __sc2(SYS_getitimer, which, v);
 }
 
-/* Only ITIMER_REAL with whole seconds (rounded up), no interval: built on alarm() */
 int setitimer(int which, const struct itimerval *nv, struct itimerval *ov)
 {
-    unsigned sec, old;
-
-    if (which != ITIMER_REAL) {
-        errno = EINVAL;
-        return -1;
-    }
-    sec = (unsigned) nv->it_value.tv_sec + (nv->it_value.tv_usec > 0);
-    old = alarm(sec);
-    if (ov) {
-        ov->it_interval.tv_sec = ov->it_interval.tv_usec = 0;
-        ov->it_value.tv_sec = old;
-        ov->it_value.tv_usec = 0;
-    }
-    return 0;
+    return __sc3(SYS_setitimer, which, nv, ov);
 }
 
 unsigned ualarm(useconds_t value, useconds_t interval)
 {
-    (void) interval;
-    return alarm((value + 999999) / 1000000) * 1000000;
+    struct itimerval v, old;
+
+    v.it_value.tv_sec = value / 1000000;
+    v.it_value.tv_usec = value % 1000000;
+    v.it_interval.tv_sec = interval / 1000000;
+    v.it_interval.tv_usec = interval % 1000000;
+    if (setitimer(ITIMER_REAL, &v, &old))
+        return 0;
+    return (unsigned) old.it_value.tv_sec * 1000000u + (unsigned) old.it_value.tv_usec;
 }
 
 int pause(void)

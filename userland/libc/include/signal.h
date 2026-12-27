@@ -20,29 +20,14 @@ typedef sighandler_t sig_t;
 #define SIG_ERR     BUTOS_SIG_ERR
 #define SIG_HOLD    ((void (*)(int)) 2)
 
-union sigval {
-    int     sival_int;
-    void   *sival_ptr;
-};
-
-/* Only filled by the libc itself (raise/sigqueue emulation); SA_SIGINFO is not supported */
-typedef struct {
-    int     si_signo;
-    int     si_errno;
-    int     si_code;
-    pid_t   si_pid;
-    uid_t   si_uid;
-    int     si_status;
-    void   *si_addr;
-    union sigval si_value;
-} siginfo_t;
-
 struct sigaction {
-    void          (*sa_handler)(int);
+    __extension__ union {
+        void      (*sa_handler)(int);
+        void      (*sa_sigaction)(int, siginfo_t *, void *);
+    };
     sigset_t        sa_mask;
     int             sa_flags;
     void          (*sa_restorer)(void);
-    void          (*sa_sigaction)(int, siginfo_t *, void *);
 };
 
 typedef struct {
@@ -56,8 +41,6 @@ typedef struct {
 #define MINSIGSTKSZ 2048
 #define SIGSTKSZ    8192
 
-#define SI_USER     0
-
 int     kill(pid_t, int);
 int     killpg(pid_t, int);
 int     raise(int);
@@ -69,6 +52,11 @@ int     sigprocmask(int, const sigset_t *__b_restrict, sigset_t *__b_restrict);
 int     sigsuspend(const sigset_t *);
 int     sigpending(sigset_t *);
 int     sigwait(const sigset_t *__b_restrict, int *__b_restrict);
+int     sigwaitinfo(const sigset_t *__b_restrict, siginfo_t *__b_restrict);
+struct timespec;
+int     sigtimedwait(const sigset_t *__b_restrict, siginfo_t *__b_restrict, const struct timespec *__b_restrict);
+int     pthread_kill(unsigned long, int);
+int     pthread_sigmask(int, const sigset_t *__b_restrict, sigset_t *__b_restrict);
 int     sigemptyset(sigset_t *);
 int     sigfillset(sigset_t *);
 int     sigaddset(sigset_t *, int);
