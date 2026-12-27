@@ -130,10 +130,12 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, FAT_SCRATCH, 0755);
     names_on(FAT_SCRATCH "/lfn", 1);
     sc2(mkdir, TMP_SCRATCH, 0755);
     names_on(TMP_SCRATCH "/lfn", 0);
+    names_on(ROOT_SCRATCH "/lfn", 0);
     /* The case of the 8-char name directly in /tmp, as the libc tests do */
     CHECK(write_file("/tmp/abcdefgh.txt", "x", 1) == 1);
     CHECK_EQ(sc1(unlink, "/tmp/abcdefgh.txt"), 0);

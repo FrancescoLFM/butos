@@ -106,10 +106,12 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, FAT_SCRATCH, 0755);
     sc2(mkdir, TMP_SCRATCH, 0755);
     semantics(FAT_SCRATCH "/ren", 1);
     semantics(TMP_SCRATCH "/ren", 0);
+    semantics(ROOT_SCRATCH "/ren", 0);
 
     /* Across filesystems: EXDEV */
     CHECK(write_file(FAT_SCRATCH "/xdev", "x", 1) == 1);

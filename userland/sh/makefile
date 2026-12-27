@@ -8,5 +8,4 @@ install: install-alias
 .PHONY: install-alias
 install-alias: $(PROG)
 	mkdir -p $(DESTDIR)/bin
-	cp $(PROG) $(DESTDIR)/bin/butosh
-	if [ "$(STRIP_ON_INSTALL)" = 1 ]; then $(STRIP) $(DESTDIR)/bin/butosh; fi
+	ln -sf $(PROG) $(DESTDIR)/bin/butosh

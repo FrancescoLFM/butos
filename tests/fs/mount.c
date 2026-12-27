@@ -19,7 +19,7 @@ static void links(void)
     CHECK_EQ(st.st_nlink, 2);
     CHECK_EQ(sc2(link, TMP_SCRATCH "/ln/target", TMP_SCRATCH "/ln/hard"), -EEXIST);
     CHECK_EQ(sc2(link, TMP_SCRATCH "/ln", TMP_SCRATCH "/ln2"), -EPERM);
-    CHECK_EQ(sc2(link, TMP_SCRATCH "/ln/target", FAT_SCRATCH "/hard"), -EXDEV);
+    CHECK_EQ(sc2(link, TMP_SCRATCH "/ln/target", ROOT_SCRATCH "/hard"), -EXDEV);
 
     /* Symbolic links: relative and absolute, lstat, readlink, dangling, loops */
     CHECK_EQ(sc2(symlink, "target", TMP_SCRATCH "/ln/rel"), 0);
@@ -63,47 +63,47 @@ static void mounts(void)
     struct statvfs sv;
     long fd;
 
-    sc1(umount, FAT_SCRATCH "/mnt");
-    fresh_dir(FAT_SCRATCH "/mnt");
-    CHECK(write_file(FAT_SCRATCH "/mnt/under", "hidden", 6) == 6);
+    sc1(umount, ROOT_SCRATCH "/mnt");
+    fresh_dir(ROOT_SCRATCH "/mnt");
+    CHECK(write_file(ROOT_SCRATCH "/mnt/under", "hidden", 6) == 6);
 
-    CHECK_EQ(sc5(mount, "none", FAT_SCRATCH "/mnt", "tmpfs", 0, NULL), 0);
-    CHECK_EQ(sc2(statvfs, FAT_SCRATCH "/mnt", &sv), 0);
+    CHECK_EQ(sc5(mount, "none", ROOT_SCRATCH "/mnt", "tmpfs", 0, NULL), 0);
+    CHECK_EQ(sc2(statvfs, ROOT_SCRATCH "/mnt", &sv), 0);
     CHECK(!strcmp(sv.f_fstype, "tmpfs"));
     /* The covered file is hidden, the new fs starts empty */
-    CHECK_EQ(file_size(FAT_SCRATCH "/mnt/under"), -ENOENT);
-    CHECK_EQ(for_each_entry(FAT_SCRATCH "/mnt", NULL, NULL), 0);
-    CHECK(write_file(FAT_SCRATCH "/mnt/on top", "tmp", 3) == 3);
-    CHECK_EQ(sc2(rename, FAT_SCRATCH "/mnt/on top", FAT_SCRATCH "/on top"), -EXDEV);
-    /* ".." of the mounted root goes back to the FAT directory */
-    CHECK_EQ(file_size(FAT_SCRATCH "/mnt/../mnt/on top"), 3);
+    CHECK_EQ(file_size(ROOT_SCRATCH "/mnt/under"), -ENOENT);
+    CHECK_EQ(for_each_entry(ROOT_SCRATCH "/mnt", NULL, NULL), 0);
+    CHECK(write_file(ROOT_SCRATCH "/mnt/on top", "tmp", 3) == 3);
+    CHECK_EQ(sc2(rename, ROOT_SCRATCH "/mnt/on top", ROOT_SCRATCH "/on top"), -EXDEV);
+    /* ".." of the mounted root goes back to the directory it is on */
+    CHECK_EQ(file_size(ROOT_SCRATCH "/mnt/../mnt/on top"), 3);
     CHECK_EQ(read_file("/proc/mounts", buf, sizeof(buf)) > 0, 1);
-    CHECK(strstr(buf, FAT_SCRATCH "/mnt tmpfs") != NULL);
-    CHECK(strstr(buf, " / fat32 ") != NULL);
+    CHECK(strstr(buf, ROOT_SCRATCH "/mnt tmpfs") != NULL);
+    CHECK(strstr(buf, " / ext2 ") != NULL);
     CHECK(strstr(buf, " /tmp tmpfs ") != NULL);
     CHECK(strstr(buf, " /proc procfs ") != NULL);
     CHECK(strstr(buf, " /dev devfs ") != NULL);
 
     /* Busy while a file is open or it is a working directory */
-    fd = sc3(open, FAT_SCRATCH "/mnt/on top", O_RDONLY, 0);
+    fd = sc3(open, ROOT_SCRATCH "/mnt/on top", O_RDONLY, 0);
     CHECK(fd >= 0);
-    CHECK_EQ(sc1(umount, FAT_SCRATCH "/mnt"), -EBUSY);
+    CHECK_EQ(sc1(umount, ROOT_SCRATCH "/mnt"), -EBUSY);
     sc1(close, fd);
-    CHECK_EQ(sc1(chdir, FAT_SCRATCH "/mnt"), 0);
-    CHECK_EQ(sc1(umount, FAT_SCRATCH "/mnt"), -EBUSY);
+    CHECK_EQ(sc1(chdir, ROOT_SCRATCH "/mnt"), 0);
+    CHECK_EQ(sc1(umount, ROOT_SCRATCH "/mnt"), -EBUSY);
     CHECK_EQ(sc1(chdir, "/"), 0);
     /* The mount point can't be removed */
-    CHECK_EQ(sc1(rmdir, FAT_SCRATCH "/mnt"), -EBUSY);
+    CHECK_EQ(sc1(rmdir, ROOT_SCRATCH "/mnt"), -EBUSY);
 
-    CHECK_EQ(sc1(umount, FAT_SCRATCH "/mnt"), 0);
-    CHECK_EQ(sc1(umount, FAT_SCRATCH "/mnt"), -EINVAL);
-    CHECK_EQ(read_file(FAT_SCRATCH "/mnt/under", buf, sizeof(buf)), 6);
-    CHECK_EQ(file_size(FAT_SCRATCH "/mnt/on top"), -ENOENT);
+    CHECK_EQ(sc1(umount, ROOT_SCRATCH "/mnt"), 0);
+    CHECK_EQ(sc1(umount, ROOT_SCRATCH "/mnt"), -EINVAL);
+    CHECK_EQ(read_file(ROOT_SCRATCH "/mnt/under", buf, sizeof(buf)), 6);
+    CHECK_EQ(file_size(ROOT_SCRATCH "/mnt/on top"), -ENOENT);
 
     /* Errors */
-    CHECK_EQ(sc5(mount, "none", FAT_SCRATCH "/mnt/under", "tmpfs", 0, NULL), -ENOTDIR);
-    CHECK_EQ(sc5(mount, "none", FAT_SCRATCH "/mnt", "nosuchfs", 0, NULL), -ENODEV);
-    CHECK_EQ(sc5(mount, "none", FAT_SCRATCH "/nothing", "tmpfs", 0, NULL), -ENOENT);
+    CHECK_EQ(sc5(mount, "none", ROOT_SCRATCH "/mnt/under", "tmpfs", 0, NULL), -ENOTDIR);
+    CHECK_EQ(sc5(mount, "none", ROOT_SCRATCH "/mnt", "nosuchfs", 0, NULL), -ENODEV);
+    CHECK_EQ(sc5(mount, "none", ROOT_SCRATCH "/nothing", "tmpfs", 0, NULL), -ENOENT);
     {
         char root[32];
         int i;
@@ -112,10 +112,10 @@ static void mounts(void)
         for (i = 0; buf[i] != ' ' && i < 31; i++)
             root[i] = buf[i];
         root[i] = '\0';
-        CHECK_EQ(sc5(mount, root, FAT_SCRATCH "/mnt", "fat32", 0, NULL), -EBUSY);
+        CHECK_EQ(sc5(mount, root, ROOT_SCRATCH "/mnt", "ext2", 0, NULL), -EBUSY);
     }
     CHECK_EQ(sc1(umount, "/"), -EBUSY);
-    rmtree(FAT_SCRATCH "/mnt");
+    rmtree(ROOT_SCRATCH "/mnt");
 }
 
 int main(int argc, char **argv, char **envp)
@@ -124,7 +124,7 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
-    sc2(mkdir, FAT_SCRATCH, 0755);
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, TMP_SCRATCH, 0755);
     links();
     mounts();

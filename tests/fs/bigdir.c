@@ -84,12 +84,15 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, FAT_SCRATCH, 0755);
     sc2(mkdir, TMP_SCRATCH, 0755);
     big_dir(FAT_SCRATCH "/big");
     big_dir(TMP_SCRATCH "/big");
+    big_dir(ROOT_SCRATCH "/big");
     deep(FAT_SCRATCH "/deep");
     deep(TMP_SCRATCH "/deep");
+    deep(ROOT_SCRATCH "/deep");
     rt_printf("bigdir: ok\n");
     return 0;
 }

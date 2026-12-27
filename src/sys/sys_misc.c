@@ -62,13 +62,13 @@ long sys_reboot(int cmd, int arg)
         return -EPERM;
     switch (cmd) {
     case BUTOS_RB_TEST_EXIT:
-        vfs_sync();
+        vfs_shutdown();
         /* isa-debug-exit: QEMU exits with status (value << 1) | 1 */
         outl(0xf4, (uint32_t) arg & 0x7F);
         printk("isa-debug-exit not present, powering off\n");
         __attribute__((fallthrough));
     case BUTOS_RB_POWEROFF:
-        vfs_sync();
+        vfs_shutdown();
         printk("Powering off\n");
         /* ACPI PM1a control of QEMU (piix4 and older machines, then q35) */
         outw(0x604, 0x2000);
@@ -76,7 +76,7 @@ long sys_reboot(int cmd, int arg)
         outw(0x4004, 0x3400);
         halt_forever();
     case BUTOS_RB_REBOOT:
-        vfs_sync();
+        vfs_shutdown();
         printk("Rebooting\n");
         while (inb(0x64) & 0x02)
             ;
@@ -88,7 +88,7 @@ long sys_reboot(int cmd, int arg)
         }
         halt_forever();
     case BUTOS_RB_HALT:
-        vfs_sync();
+        vfs_shutdown();
         printk("System halted\n");
         halt_forever();
     default:

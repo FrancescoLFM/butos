@@ -3,7 +3,7 @@
 #include "cut.h"
 
 #define D "/tmp/cub"
-#define F "/root/cub"
+#define F "/fat/cub"
 #define LINES 65536     /* 16 bytes each: 1 MiB */
 
 static void line(char *buf, int i)

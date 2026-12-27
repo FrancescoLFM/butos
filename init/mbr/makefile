@@ -18,7 +18,7 @@ all: $(BINARY)
 %.o: %.s
 	$(AS) $(LAYOUT_DEFS) $< -o $@
 
-# The partition table holds FAT_LBA (layout.mk)
+# The partition table holds ROOT_LBA (layout.mk)
 mbr.o: $(STAGE2_BIN) $(KERNEL_BIN)
 
 $(EXECUTABLE): $(OBJECTS)

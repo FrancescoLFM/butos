@@ -41,15 +41,15 @@ PT1:
     .word 1    # Cylinder 0, head 1
     .byte 247  # 100kb
     .long 1
-    .long FAT_LBA - 1
+    .long ROOT_LBA - 1
 
 PT2:
     .byte 0x80 # Active partition
     .word 0
     .byte 0
-    .byte 0xC  # FAT32 with lba
+    .byte 0x83 # ext2
     .word 0
     .byte 0
-    .long FAT_LBA
-    .long FAT_SECTORS
+    .long ROOT_LBA
+    .long ROOT_SECTORS
 

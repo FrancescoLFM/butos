@@ -2,7 +2,7 @@
 
 #include "auth.h"
 
-#define DIR "/authkeep"
+static const char *const dirs[] = { "/authkeep", "/fat/authkeep" };
 
 static const struct {
     const char *name;
@@ -34,11 +34,11 @@ static void check(const char *dir, const char *when)
 }
 
 /* A directory found through "..": its entry has to be looked for in its parent */
-static void from_inside(void)
+static void from_inside(const char *dir)
 {
     struct stat st;
 
-    CHECK(chdir(DIR "/dir/sub") == 0);
+    CHECK(chdir(dir) == 0 && chdir("dir/sub") == 0);
     CHECK(stat("..", &st) == 0 && (st.st_mode & 07777) == 01770 && st.st_uid == 1234 && st.st_gid == 3210);
     CHECK(chdir("../../Another Directory/sub") == 0);
     AS(1000, 1000, FAILS(open("..", O_RDONLY), EACCES); FAILS(stat("../sub", &st), EACCES););
@@ -46,22 +46,25 @@ static void from_inside(void)
     CHECK(chdir("/") == 0);
 }
 
-int main(void)
+static void persist(const char *dir)
 {
     struct stat st;
+    char cmd[64], dir2[64];
 
-    if (stat(DIR, &st) == 0) {
-        from_inside();
-        check(DIR, "after the reboot");
+    snprintf(dir2, sizeof(dir2), "%s.2", dir);
+    if (stat(dir, &st) == 0) {
+        from_inside(dir);
+        check(dir, "after the reboot");
         printf("persist: found what the previous boot left\n");
-        CHECK(sh("rm -rf " DIR) == 0);
+        snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+        CHECK(sh(cmd) == 0);
     }
-    CHECK(mkdir(DIR, 0755) == 0 && mkdir(DIR ".2", 0755) == 0);
+    CHECK(mkdir(dir, 0755) == 0 && mkdir(dir2, 0755) == 0);
     for (size_t i = 0; i < N; i++) {
         char path[128], other[160];
 
-        snprintf(path, sizeof(path), DIR "/%s", files[i].name);
-        snprintf(other, sizeof(other), DIR ".2/%s", files[i].name);
+        snprintf(path, sizeof(path), "%s/%s", dir, files[i].name);
+        snprintf(other, sizeof(other), "%s/%s", dir2, files[i].name);
         if (i >= 6) {
             CHECK(mkdir(path, 0700) == 0);
             snprintf(other, sizeof(other), "%s/sub", path);
@@ -73,9 +76,15 @@ int main(void)
             CHECK(rename(path, other) == 0 && rename(other, path) == 0);
         }
     }
-    CHECK(rmdir(DIR ".2") == 0);
-    from_inside();
-    check(DIR, "just written");
+    CHECK(rmdir(dir2) == 0);
+    from_inside(dir);
+    check(dir, "just written");
+}
+
+int main(void)
+{
+    persist(dirs[0]);
+    persist(dirs[1]);
     sync();
     return 0;
 }

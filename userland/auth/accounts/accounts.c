@@ -2,7 +2,7 @@
  * accounts TOOL [argument...]: users and groups
  *
  * The tools are small scripts in /usr/sbin ("#!/usr/sbin/accounts adduser"),
- * since FAT32 has no links. Two families for the same things:
+ * written when the root had no links. Two families for the same things:
  *
  *   adduser, addgroup, deluser, delgroup      those of busybox: for people
  *   useradd, usermod, userdel, groupadd, groupmod, groupdel     for scripts
@@ -23,8 +23,8 @@
 #include <sys/stat.h>
 #include "auth.h"
 
-/* What the root filesystem can write down (scripts/fat_perms.py) */
-#define ID_MAX      4094
+/* Above it there is only nobody. (FAT32 can only write down those up to 4094) */
+#define ID_MAX      60000
 #define ID_FIRST    1000
 #define SYSTEM_LAST 999
 #define SYSTEM_FIRST 100

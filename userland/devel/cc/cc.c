@@ -1,6 +1,6 @@
 /*
  * cc: the system C compiler. Runs /usr/bin/tcc with the same arguments
- * (there are no symbolic links on butos, so this is a tiny program).
+ * (a tiny program: it was written when butos had no symbolic links).
  */
 #include <errno.h>
 #include <stdio.h>

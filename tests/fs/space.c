@@ -165,9 +165,11 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, FAT_SCRATCH, 0755);
     sc2(mkdir, TMP_SCRATCH, 0755);
-    check_statvfs("/", "fat32");
+    check_statvfs("/", "ext2");
+    check_statvfs("/fat", "fat32");
     check_statvfs("/tmp", "tmpfs");
     {
         struct statvfs a, b;
@@ -181,8 +183,10 @@ int main(int argc, char **argv, char **envp)
     }
     big_file(FAT_SCRATCH "/space");
     big_file(TMP_SCRATCH "/space");
+    big_file(ROOT_SCRATCH "/space");
     times_and_modes(FAT_SCRATCH "/modes", 1);
     times_and_modes(TMP_SCRATCH "/modes", 0);
+    times_and_modes(ROOT_SCRATCH "/modes", 0);
     rt_printf("space: ok\n");
     return 0;
 }

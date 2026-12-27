@@ -46,7 +46,7 @@ int main(void)
     NO("groupadd Bad");
     NO("groupadd 'a:b'");
     NO("groupadd ''");
-    NO("groupadd -g 4095 gz");
+    NO("groupadd -g 60001 gz");
 
     OK("useradd -m -u 2101 -g ga -G gb,wheel -c 'User A' -s /bin/sh ua");
     PW("ua:x:2101:2100:User A:/home/ua:/bin/sh");

@@ -1,11 +1,11 @@
-/* mkdir, rmdir, touch, cp, mv, rm (on tmpfs /tmp and on the FAT root fs) */
+/* mkdir, rmdir, touch, cp, mv, rm (on tmpfs /tmp and on the FAT32 partition) */
 
 #include "cut.h"
 #include <time.h>
 #include <utime.h>
 
 #define D "/tmp/cut"
-#define F "/root/cut"       /* on the FAT32 partition: mv across file systems */
+#define F "/fat/cut"       /* on the FAT32 partition: mv across file systems */
 
 static time_t mtime_of(const char *p)
 {

@@ -8,5 +8,4 @@ install: install-alias
 .PHONY: install-alias
 install-alias: $(PROG)
 	mkdir -p $(DESTDIR)/usr/bin
-	cp $(PROG) $(DESTDIR)/usr/bin/edit
-	if [ "$(STRIP_ON_INSTALL)" = 1 ]; then $(STRIP) $(DESTDIR)/usr/bin/edit; fi
+	ln -sf $(PROG) $(DESTDIR)/usr/bin/edit

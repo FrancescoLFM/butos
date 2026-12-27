@@ -5,9 +5,10 @@
 #include "rt.h"
 #include <butos/mount.h>
 
-/* Scratch directories: one on the FAT32 root (outside /test, where every
-   directory is a suite for the runner), one on tmpfs */
-#define FAT_SCRATCH "/fstest"
+/* Scratch directories: one on the ext2 root (outside /test, where every
+   directory is a suite for the runner), one on FAT32, one on tmpfs */
+#define ROOT_SCRATCH "/fstest"
+#define FAT_SCRATCH "/fat/fstest"
 #define TMP_SCRATCH "/tmp/scratch"
 
 /* Calls fn(dir, name, type, ctx) for every entry but "." and "..": returns the count */

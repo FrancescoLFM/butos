@@ -63,7 +63,7 @@ struct statvfs {
     unsigned long   f_fsid;
     unsigned long   f_flag;
     unsigned long   f_namemax;
-    char            f_fstype[16];   /* butos extension: "fat32", "tmpfs"... */
+    char            f_fstype[16];   /* butos extension: "ext2", "tmpfs"... */
 };
 
 #define ST_RDONLY   1

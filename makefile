@@ -15,7 +15,6 @@ BOOTFILE = $(BOOTDIR)/boot.bin
 
 QEMUDIR = qemu
 IMG		= $(QEMUDIR)/vhdd.img
-PART	= $(QEMUDIR)/fat_part.img
 TARGET	= $(IMG)
 SIZE	= 200K
 FORMAT  = raw
@@ -37,7 +36,7 @@ DBGSCR  = scripts/butos.gdb
 USERDIR = userland
 TESTDIR = tests
 
-# Staging tree copied as-is on the FAT32 partition (every component installs here)
+# Staging tree copied as-is on the root filesystem (every component installs here)
 SYSROOT = build/sysroot
 SYSDIRS = bin sbin usr/bin usr/include usr/lib usr/share usr/sbin etc tmp dev proc run root home var/log
 
@@ -50,7 +49,7 @@ all:
 	$(call color_text,91,"[MAKE] Compilazione del bootloader in real mode")
 	$(MAKE) -C $(INITDIR)
 	$(MAKE) $(TARGET)
-	$(MAKE) fat
+	$(MAKE) root
 	$(MAKE) compdb
 
 # compile_commands.json for editor completion (VS Code C/C++, clangd)
@@ -61,22 +60,19 @@ compdb:
 
 # Separate target (run in a sub-make): the layout in layout.mk depends on
 # the binaries built above, and a recipe is expanded before it runs.
-.PHONY: fat
-fat:
-	$(call color_text,91,"[MAKE] Creazione della partizione FAT32")
-	rm -f $(PART)
-	mkfs.fat -F 32 -s 1 --mbr=y -C $(PART) $(FAT_SIZE_KB)
+.PHONY: root
+root:
 	$(call color_text,91,"[MAKE] Preparazione del sysroot")
 	rm -rf $(SYSROOT)
 	for d in $(SYSDIRS); do mkdir -p $(SYSROOT)/$$d; done
 	$(call color_text,91,"[MAKE] Compilazione di libc e programmi")
 	$(MAKE) -C $(USERDIR) install DESTDIR=$(CURDIR)/$(SYSROOT)
 	if [ -d rootfs ]; then cp -R rootfs/. $(SYSROOT)/; fi
-	$(call color_text,91,"[MAKE] Copia del sysroot nella partizione")
-	mcopy -s -o -i $(PART) $(SYSROOT)/* ::/
-	$(call color_text,91,"[MAKE] Proprietari e permessi dei file")
-	python3 scripts/fat_perms.py $(PART) $(SYSROOT) scripts/perms.table
-	dd if=$(PART) of=$(IMG) bs=512 seek=$(FAT_LBA) conv=notrunc
+	$(call color_text,91,"[MAKE] Creazione del filesystem ext2")
+# In a new file: a machine that is running goes on with the old one
+	dd if=$(BINFILE) of=$(IMG).new
+	python3 scripts/mkext2.py -s $(ROOT_MB) -t scripts/perms.table $(IMG).new $(ROOT_LBA) $(SYSROOT)
+	mv -f $(IMG).new $(IMG)
 
 $(TARGET): $(BINFILE)
 	$(call color_text,91,"[MAKE] Generazione del disco avviabile")
@@ -106,7 +102,7 @@ clean:
 	$(call color_text,91,"[MAKE] Pulizia dei file di compilazione nel bootloader")
 	$(MAKE) -C $(INITDIR) clean
 	$(call color_text,91,"[MAKE] Rimozione del disco generato")
-	rm -f $(TARGET) $(BINFILE) $(PART) qemu/test.img
+	rm -f $(TARGET) $(BINFILE) qemu/fat_part.img qemu/test.img
 	rm -rf build
 	$(MAKE) -C $(USERDIR) clean
 	$(MAKE) -C $(TESTDIR) clean
@@ -118,7 +114,7 @@ test: all
 	$(call color_text,91,"[MAKE] Compilazione dei test")
 	$(MAKE) -C $(TESTDIR) ROOT=$(CURDIR)
 	$(call color_text,91,"[MAKE] Esecuzione dei test")
-	FAT_LBA=$(FAT_LBA) sh scripts/run_tests.sh
+	ROOT_LBA=$(ROOT_LBA) sh scripts/run_tests.sh
 
 .PHONY: run
 run:

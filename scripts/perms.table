@@ -1,5 +1,6 @@
 # Owners and permission bits of the image that aren't the usual ones
-# (scripts/fat_perms.py): MODE USER GROUP PATH
+# (scripts/mkext2.py): MODE USER GROUP PATH
+# (?PATH may be missing: it belongs to a port)
 0600 root root /etc/shadow
 0440 root root /etc/sudoers
 0600 root root /etc/securetty

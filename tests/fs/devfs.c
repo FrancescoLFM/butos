@@ -58,7 +58,7 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(buf[510], 0x55);
     CHECK_EQ(buf[511], 0xAA);
     sc1(close, fd);
-    /* The root partition (first field of /proc/mounts) starts with a FAT32 boot sector */
+    /* The root partition (first field of /proc/mounts) has an ext2 superblock */
     {
         char root[32];
         int i;
@@ -70,8 +70,8 @@ int main(int argc, char **argv, char **envp)
         CHECK(!strncmp(root, "/dev/hda", 8));
         fd = sc3(open, root, O_RDONLY, 0);
         CHECK(fd >= 0);
-        CHECK_EQ(sc4(pread, fd, buf, 512, 0), 512);
-        CHECK(!memcmp(buf + 82, "FAT32   ", 8));
+        CHECK_EQ(sc4(pread, fd, buf, 512, 1024), 512);
+        CHECK(buf[56] == 0x53 && buf[57] == 0xEF);
         CHECK_EQ(sc3(lseek, fd, 0, SEEK_END), file_size(root));
     }
     sc1(close, fd);

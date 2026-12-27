@@ -77,10 +77,12 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, FAT_SCRATCH, 0755);
     sc2(mkdir, TMP_SCRATCH, 0755);
     sizes(FAT_SCRATCH "/trunc");
     sizes(TMP_SCRATCH "/trunc");
+    sizes(ROOT_SCRATCH "/trunc");
     rt_printf("trunc: ok\n");
     return 0;
 }

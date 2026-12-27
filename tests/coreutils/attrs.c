@@ -109,12 +109,12 @@ static void links(void)
     chdir("/");
     ERR("No such file", 1, NULL, B("ln"), D "/nope", D "/x");
     /* FAT has no links */
-    remove_tree("/root/cua");
-    mkdir("/root/cua", 0755);
-    prog_write_file("/root/cua/f", "f");
-    ERR("Operation not permitted", 1, NULL, B("ln"), "/root/cua/f", "/root/cua/g");
-    ERR("Operation not permitted", 1, NULL, B("ln"), "-s", "f", "/root/cua/g");
-    remove_tree("/root/cua");
+    remove_tree("/fat/cua");
+    mkdir("/fat/cua", 0755);
+    prog_write_file("/fat/cua/f", "f");
+    ERR("Operation not permitted", 1, NULL, B("ln"), "/fat/cua/f", "/fat/cua/g");
+    ERR("Operation not permitted", 1, NULL, B("ln"), "-s", "f", "/fat/cua/g");
+    remove_tree("/fat/cua");
     ERR("usage", 1, NULL, B("ln"));
 
     /* realpath / readlink -f */

@@ -117,7 +117,7 @@ int main(int argc, char **argv, char **envp)
     CHECK(read_file("/proc/loadavg", buf, sizeof(buf)) > 0);
     CHECK(strstr(buf, "/") != NULL);
     CHECK(read_file("/proc/mounts", buf, sizeof(buf)) > 0);
-    CHECK(strstr(buf, " / fat32 rw") != NULL);
+    CHECK(strstr(buf, " / ext2 rw") != NULL);
     CHECK(read_file("/proc/partitions", buf, sizeof(buf)) > 0);
     CHECK(strstr(buf, " hda\n") != NULL);
     CHECK(strstr(buf, " hda1\n") != NULL);

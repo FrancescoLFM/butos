@@ -1,18 +1,22 @@
 #!/bin/sh
 # Runs the butos test suite headless in QEMU.
 #
-# Builds qemu/test.img from qemu/vhdd.img: build/tests/ (the built tests,
-# see tests/makefile) is copied to /test and tests/rc.test becomes /etc/rc.
+# Builds qemu/test.img like qemu/vhdd.img, with build/tests/ (the built tests,
+# see tests/makefile) in /test and tests/rc.test as /etc/rc. It has two partitions
+# more: a FAT32 one, mounted on /fat, and hda4, a small ext2 made by mke2fs with
+# another block size, for tests/fs/ext2.
 # The guest prints "PASS name" / "FAIL name" lines on the serial port, ends
 # with "ALL TESTS PASSED" or "TESTS FAILED" and powers off through
-# isa-debug-exit. Then the partition is checked with fsck.fat.
+# isa-debug-exit. Then the partitions are checked with fsck.fat and e2fsck; the
+# latter comes from "ports/port build e2fsck", which also builds mke2fs, or from
+# the system, or is skipped.
 #
 # The guest has a network card on a QEMU user mode network. tests/net only
 # talks to QEMU itself: its DHCP server, its gateway 10.0.2.2 and a TCP echo
 # server, "cat" behind 10.0.2.100 port 7. (restrict=on would close the network
 # to the outside, but also keep the gateway and the DNS out of DHCP.)
 #
-# Environment: FAT_LBA (from layout.mk, required), TIMEOUT (seconds, 300),
+# Environment: ROOT_LBA (from layout.mk, required), TIMEOUT (seconds, 300),
 # BOOTS (boots to run, 2: the second one checks what the first one wrote).
 set -u
 # The serial log is bytes, not text (the VT test writes malformed UTF-8):
@@ -20,26 +24,33 @@ set -u
 LC_ALL=C
 export LC_ALL
 
-: "${FAT_LBA:?FAT_LBA not set (run through make test)}"
+: "${ROOT_LBA:?ROOT_LBA not set (run through make test)}"
 TIMEOUT=${TIMEOUT:-300}
 BOOTS=${BOOTS:-2}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMG=$ROOT/qemu/test.img
 LOG=$ROOT/build/test.log
-OFF=$((FAT_LBA * 512))
+PATH=$PATH:$ROOT/ports/build/host/bin:/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin:/sbin:/usr/sbin
 
 cd "$ROOT" || exit 1
 mkdir -p build
-cp qemu/vhdd.img "$IMG" || exit 1
-mmd -D s -i "$IMG@@$OFF" ::/test 2>/dev/null
-if [ -d build/tests ]; then
-    mcopy -s -o -i "$IMG@@$OFF" build/tests/* ::/test/ || exit 1
+rm -f "$IMG" build/part.img
+mkdir -p build/tests build/empty
+dd if=qemu/vhdd.img of="$IMG" bs=512 count="$ROOT_LBA" 2>/dev/null || exit 1
+python3 scripts/mkext2.py -t scripts/perms.table "$IMG" "$ROOT_LBA" build/sysroot build/tests=/test \
+    tests/rc.test=/etc/rc build/empty=/fat || exit 1
+mkfs.fat -F 32 -s 1 -C build/part.img 65536 > /dev/null || exit 1
+python3 scripts/addpart.py "$IMG" 3 0x0c build/part.img || exit 1
+if command -v mke2fs > /dev/null; then
+    rm -f build/part.img
+    mke2fs -q -t ext2 -b 1024 -I 256 build/part.img 16384 || exit 1
+    python3 scripts/addpart.py "$IMG" 4 0x83 build/part.img || exit 1
 fi
-mcopy -o -i "$IMG@@$OFF" tests/rc.test ::/etc/rc || exit 1
 
 status=0
 boot=1
 : > "$LOG"
+
 while [ $boot -le "$BOOTS" ]; do
     printf '\033[93m[TEST] Avvio %d di %d\033[0m\n' "$boot" "$BOOTS"
     out=$ROOT/build/test.boot$boot.log
@@ -71,13 +82,27 @@ while [ $boot -le "$BOOTS" ]; do
     boot=$((boot + 1))
 done
 
-# The partition the guest wrote to must still be a valid FAT32
-dd if="$IMG" of=build/test_part.img bs=512 skip="$FAT_LBA" 2>/dev/null
-if ! fsck.fat -n build/test_part.img > build/fsck.log 2>&1; then
-    status=1
-    echo "--- fsck.fat found errors: ---"
-    cat build/fsck.log
-fi
+# The partitions the guest wrote to must still be valid
+check() {
+    number=$1
+    shift
+    entry=$(od -An -t u4 -j $((446 + 16 * (number - 1) + 8)) -N 8 "$IMG")
+    # shellcheck disable=SC2086
+    set -- "$@" $entry
+    [ "$4" -gt 0 ] || return 0
+    dd if="$IMG" of=build/part.img bs=512 skip="$3" count="$4" conv=sparse 2>/dev/null
+    if ! command -v "$1" > /dev/null; then
+        echo "  [SKIP] $1 is missing, partition $number is not checked"
+    elif ! "$1" "$2" build/part.img > "build/fsck$number.log" 2>&1; then
+        status=1
+        echo "--- $1 found errors in partition $number: ---"
+        cat "build/fsck$number.log"
+    fi
+    rm -f build/part.img
+}
+check 2 e2fsck -fn
+check 3 fsck.fat -n
+check 4 e2fsck -fn
 
 if [ $status -eq 0 ]; then
     printf '\033[92m[TEST] Tutti i test superati\033[0m\n'

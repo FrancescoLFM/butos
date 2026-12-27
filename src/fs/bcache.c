@@ -4,9 +4,10 @@
 #include <libs/print.h>
 #include <butos/errno.h>
 
-/* Sectors written with one request at most, and buffer data chunk size */
-#define RUN_MAX         64
-#define CHUNK_BUFS      64
+/* Sectors moved with one request at most, and bytes of buffer data allocated together */
+#define RUN_SECTORS     128
+#define CHUNK_BYTES     (32 * 1024)
+#define PREFETCH_MAX    32
 
 static int default_write(void *ctx, uint32_t lba, uint32_t count, const void *data)
 {
@@ -50,33 +51,37 @@ static void hash_remove(struct bcache *c, struct buf *b)
     b->hash_next = NULL;
 }
 
-struct bcache *bcache_create(struct blk_device *dev, size_t nbufs)
+struct bcache *bcache_create(struct blk_device *dev, size_t nbufs, uint32_t size)
 {
     struct bcache *c = kcalloc(1, sizeof(*c));
+    size_t chunk_bufs = CHUNK_BYTES / size;
 
     if (c == NULL)
         return NULL;
-    nbufs = ALIGN_UP(nbufs, CHUNK_BUFS);
+    nbufs = ALIGN_UP(nbufs, chunk_bufs);
     c->dev = dev;
+    c->size = size;
+    c->sectors = size / BLK_SECTOR;
+    c->run_max = RUN_SECTORS / c->sectors;
     c->nbufs = nbufs;
     c->bufs = kcalloc(nbufs, sizeof(struct buf));
     c->hash = kcalloc(nbufs, sizeof(struct buf *));
-    c->bounce = kalloc(RUN_MAX * BLK_SECTOR);
+    c->bounce = kalloc(RUN_SECTORS * BLK_SECTOR);
     c->write = default_write;
     c->write_ctx = dev;
     if (c->bufs == NULL || c->hash == NULL || c->bounce == NULL) {
         bcache_destroy(c);
         return NULL;
     }
-    for (size_t i = 0; i < nbufs; i += CHUNK_BUFS) {
-        uint8_t *chunk = kalloc(CHUNK_BUFS * BLK_SECTOR);
+    for (size_t i = 0; i < nbufs; i += chunk_bufs) {
+        uint8_t *chunk = kalloc(CHUNK_BYTES);
 
         if (chunk == NULL) {
             bcache_destroy(c);
             return NULL;
         }
-        for (size_t j = 0; j < CHUNK_BUFS; j++)
-            c->bufs[i + j].data = chunk + j * BLK_SECTOR;
+        for (size_t j = 0; j < chunk_bufs; j++)
+            c->bufs[i + j].data = chunk + j * size;
     }
     for (size_t i = 0; i < nbufs; i++)
         lru_push_front(c, &c->bufs[i]);
@@ -89,7 +94,7 @@ void bcache_destroy(struct bcache *c)
     if (c == NULL)
         return;
     if (c->bufs != NULL)
-        for (size_t i = 0; i < c->nbufs; i += CHUNK_BUFS)
+        for (size_t i = 0; i < c->nbufs; i += CHUNK_BYTES / c->size)
             kfree(c->bufs[i].data);
     kfree(c->bufs);
     kfree(c->hash);
@@ -129,6 +134,16 @@ static struct buf *recycle(struct bcache *c)
     return b;
 }
 
+/* b, just recycled, now holds this block */
+static void fill(struct bcache *c, struct buf *b, uint32_t lba)
+{
+    b->lba = lba;
+    b->valid = 1;
+    b->dirty = 0;
+    b->hash_next = c->hash[lba % c->nbufs];
+    c->hash[lba % c->nbufs] = b;
+}
+
 static struct buf *get(struct bcache *c, uint32_t lba, int read)
 {
     struct buf *b = lookup(c, lba);
@@ -140,16 +155,12 @@ static struct buf *get(struct bcache *c, uint32_t lba, int read)
             return NULL;
         }
         if (read) {
-            if (blk_read(c->dev, lba, 1, b->data))
+            if (blk_read(c->dev, lba * c->sectors, c->sectors, b->data))
                 return NULL;
         } else {
-            memset(b->data, 0, BLK_SECTOR);
+            memset(b->data, 0, c->size);
         }
-        b->lba = lba;
-        b->valid = 1;
-        b->dirty = 0;
-        b->hash_next = c->hash[lba % c->nbufs];
-        c->hash[lba % c->nbufs] = b;
+        fill(c, b, lba);
     }
     b->refcount++;
     lru_unlink(c, b);
@@ -166,6 +177,36 @@ struct buf *bread(struct bcache *c, uint32_t lba)
 struct buf *bget_zero(struct bcache *c, uint32_t lba)
 {
     return get(c, lba, 0);
+}
+
+int bcached(struct bcache *c, uint32_t lba)
+{
+    return lookup(c, lba) != NULL;
+}
+
+void bprefetch(struct bcache *c, uint32_t lba, uint32_t count)
+{
+    struct buf *got[PREFETCH_MAX];
+    uint32_t n = 0;
+
+    count = MIN(MIN(count, c->run_max), (uint32_t) PREFETCH_MAX);
+    while (n < count && lookup(c, lba + n) == NULL)
+        n++;
+    /* The buffers first: making room for them may write, through the bounce buffer */
+    for (uint32_t i = 0; i < n; i++) {
+        got[i] = recycle(c);
+        if (got[i] == NULL)
+            return;
+        /* Last to be chosen again */
+        lru_unlink(c, got[i]);
+        lru_push_front(c, got[i]);
+    }
+    if (n < 2 || blk_read(c->dev, lba * c->sectors, n * c->sectors, c->bounce))
+        return;
+    for (uint32_t i = 0; i < n; i++) {
+        memcpy(got[i]->data, c->bounce + i * c->size, c->size);
+        fill(c, got[i], lba + i);
+    }
 }
 
 void bdirty(struct bcache *c, struct buf *b)
@@ -222,12 +263,12 @@ int bcache_sync(struct bcache *c)
         return 0;
     list = kalloc(sizeof(*list) * c->nbufs);
     if (list == NULL) {
-        /* Out of memory: one sector at a time */
+        /* Out of memory: one buffer at a time */
         for (size_t i = 0; i < c->nbufs; i++) {
             struct buf *b = &c->bufs[i];
 
             if (b->valid && b->dirty) {
-                if (c->write(c->write_ctx, b->lba, 1, b->data))
+                if (c->write(c->write_ctx, b->lba * c->sectors, c->sectors, b->data))
                     err = -EIO;
                 b->dirty = 0;
             }
@@ -242,15 +283,15 @@ int bcache_sync(struct bcache *c)
     for (size_t i = 0; i < n;) {
         size_t run = 1;
 
-        while (i + run < n && run < RUN_MAX && list[i + run]->lba == list[i]->lba + run)
+        while (i + run < n && run < c->run_max && list[i + run]->lba == list[i]->lba + run)
             run++;
         if (run == 1) {
-            if (c->write(c->write_ctx, list[i]->lba, 1, list[i]->data))
+            if (c->write(c->write_ctx, list[i]->lba * c->sectors, c->sectors, list[i]->data))
                 err = -EIO;
         } else {
             for (size_t j = 0; j < run; j++)
-                memcpy(c->bounce + j * BLK_SECTOR, list[i + j]->data, BLK_SECTOR);
-            if (c->write(c->write_ctx, list[i]->lba, (uint32_t) run, c->bounce))
+                memcpy(c->bounce + j * c->size, list[i + j]->data, c->size);
+            if (c->write(c->write_ctx, list[i]->lba * c->sectors, (uint32_t) run * c->sectors, c->bounce))
                 err = -EIO;
         }
         for (size_t j = 0; j < run; j++)

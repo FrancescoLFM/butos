@@ -25,7 +25,7 @@ static struct vnode *vall;
 static uint32_t next_anon_dev = 1;
 
 static const struct fs_type *const fs_types[] = {
-    &fat32_fs_type, &tmpfs_fs_type, &procfs_fs_type, &devfs_fs_type,
+    &ext2_fs_type, &fat32_fs_type, &tmpfs_fs_type, &procfs_fs_type, &devfs_fs_type,
 };
 
 /* ---- vnode cache ---- */
@@ -1337,6 +1337,14 @@ void vfs_sync(void)
             m->ops->sync(m);
 }
 
+void vfs_shutdown(void)
+{
+    vfs_sync();
+    for (struct mount *m = mount_list; m != NULL; m = m->next)
+        if (m->ops != NULL && m->ops->shutdown != NULL)
+            m->ops->shutdown(m);
+}
+
 /* Mounts type on the root directory name, creating it if needed */
 static void mount_boot(const char *path, const struct fs_type *type, int flags)
 {
@@ -1369,7 +1377,7 @@ int vfs_init(void)
     if (root == NULL)
         return -ENODEV;
     ksnprintf(source, sizeof(source), "/dev/%s", root->name);
-    err = do_mount(&fat32_fs_type, source, NULL, 0, NULL);
+    err = do_mount(root->type == BLK_LINUX_TYPE ? &ext2_fs_type : &fat32_fs_type, source, NULL, 0, NULL);
     if (err)
         return err;
     mount_boot("/dev", &devfs_fs_type, 0);

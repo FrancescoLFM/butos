@@ -15,7 +15,7 @@
  * filesystem's inactive op runs, which also frees the storage of a file
  * that was unlinked while it was still open.
  *
- * Mounts: "/" (FAT32 root partition), "/dev" (devfs), "/proc" (procfs),
+ * Mounts: "/" (the first ext2 or FAT32 partition), "/dev" (devfs), "/proc" (procfs),
  * "/tmp" (tmpfs), plus whatever mount(2) adds. A mounted-on directory
  * points to the mount covering it; path walks (namei.c) cross mount points
  * in both directions.
@@ -120,6 +120,8 @@ struct fs_ops {
     int (*statvfs)(struct mount *m, struct statvfs *st);
     /* Writes cached changes back */
     int (*sync)(struct mount *m);
+    /* The machine is about to stop: like sync, and nothing will be written anymore */
+    void (*shutdown)(struct mount *m);
     /* The mount is going away, every vnode but the root one is gone */
     void (*unmount)(struct mount *m);
 };
@@ -144,7 +146,8 @@ struct mount {
 
 extern struct mount *mount_list;
 
-/* Filesystem types (fat32.c, tmpfs.c, procfs.c, devfs.c) */
+/* Filesystem types (ext2.c, fat32.c, tmpfs.c, procfs.c, devfs.c) */
+extern const struct fs_type ext2_fs_type;
 extern const struct fs_type fat32_fs_type;
 extern const struct fs_type tmpfs_fs_type;
 extern const struct fs_type procfs_fs_type;
@@ -199,6 +202,8 @@ int vfs_mount(const char *source, const char *target, const char *fstype, int fl
 int vfs_umount(const char *target);
 /* Writes every cached change of every filesystem back */
 void vfs_sync(void);
+/* The same before the machine stops */
+void vfs_shutdown(void);
 
 /* Open file ops of vnodes (regular files, directories); devices replace them
    in their open hook and can reuse vnode_file_stat */

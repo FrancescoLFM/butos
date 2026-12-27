@@ -81,6 +81,12 @@ bit to run a file). Also:
 
 `httpd` opens its port and becomes `www`; `ping` (set-user-ID) drops root after opening its socket.
 
+### On disk
+
+The root filesystem is ext2, which has all this. `make` gives the files their owners and modes:
+0755 for what is executable on the host, else 0644, and the exceptions of
+`scripts/perms.table`. `scripts/mkext2.py -l` lists them (doc/ext2.md).
+
 ### On FAT32
 
 FAT has no owners. Butos writes mode, uid and gid in the 37 bits of the *creation time* of the
@@ -92,8 +98,6 @@ when it's renamed, `fsck.fat` has nothing to say, other systems see an odd creat
   0755, or 0555 if read-only. **A `/etc/shadow` copied that way is readable by everybody**
   until `chmod 600 /etc/shadow`.
 * The root directory has no entry: always root's, 0755.
-* `make` sets them with `scripts/fat_perms.py`: 0755 for what is executable on the host, else 0644,
-  and the exceptions of `scripts/perms.table`. `scripts/fat_perms.py -l image [offset]` lists them.
 
 Whoever has the image has everything in it: nothing is encrypted.
 

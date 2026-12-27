@@ -64,10 +64,12 @@ int main(int argc, char **argv, char **envp)
     (void) argv;
     (void) envp;
 
+    sc2(mkdir, ROOT_SCRATCH, 0755);
     sc2(mkdir, FAT_SCRATCH, 0755);
     sc2(mkdir, TMP_SCRATCH, 0755);
     unlink_open(FAT_SCRATCH "/unl");
     unlink_open(TMP_SCRATCH "/unl");
+    unlink_open(ROOT_SCRATCH "/unl");
     rt_printf("unlink: ok\n");
     return 0;
 }

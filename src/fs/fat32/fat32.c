@@ -1029,7 +1029,7 @@ static int fat32_mount(struct mount *m, const char *source, const void *data)
     if (!fat_valid_cluster(fs, fs->root_cluster))
         goto fail;
 
-    fs->bc = bcache_create(dev, FAT_CACHE_SECTORS);
+    fs->bc = bcache_create(dev, FAT_CACHE_SECTORS, BLK_SECTOR);
     if (fs->bc == NULL) {
         err = -ENOMEM;
         goto fail;

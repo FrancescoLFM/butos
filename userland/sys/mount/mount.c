@@ -5,7 +5,7 @@
  *   mount [-t type] [-o opts] [-r] source dir
  *   mount -a [-t type]                     mount what /etc/fstab lists
  *
- * Known types: vfat (block devices like /dev/hda1), tmpfs, procfs/proc,
+ * Known types: ext2 and vfat (block devices like /dev/hda3), tmpfs, procfs/proc,
  * devfs. Option ro (or -r) sets MS_RDONLY; the remaining options are passed
  * to the file system as data (e.g. tmpfs size=1M).
  */

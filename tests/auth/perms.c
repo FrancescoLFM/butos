@@ -1,11 +1,11 @@
-/* Permission checks of the filesystems, on FAT32 and on tmpfs */
+/* Permission checks of the filesystems, on ext2, FAT32 and tmpfs */
 
 #include "auth.h"
 #include <utime.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
-#define FAT "/authtest"
+#define FAT "/fat/authtest"
 
 static struct stat st;
 
@@ -232,10 +232,10 @@ static void test_tmp(void)
 
 int main(void)
 {
-    static const char *const dirs[] = { FAT, "/tmp/authtest" };
+    static const char *const dirs[] = { "/authtest", FAT, "/tmp/authtest" };
 
     umask(022);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         char cmd[64];
 
         snprintf(cmd, sizeof(cmd), "rm -rf %s", dirs[i]);
@@ -248,14 +248,18 @@ int main(void)
         CHECK(chdir("/") == 0 && rmdir(dirs[i]) == 0);
     }
     /* What FAT32 can't write down */
-    put_file("/authbig", "x", 0640, 4094, 4094);
-    FAILS(chown("/authbig", 4095, -1), EOVERFLOW);
-    FAILS(chown("/authbig", -1, 100000), EOVERFLOW);
-    CHECK(stat("/authbig", &st) == 0 && st.st_uid == 4094 && st.st_gid == 4094 && (st.st_mode & 07777) == 0640);
-    AS(5000, 5000, FAILS(open("/authbig", O_RDONLY), EACCES););
+    put_file("/fat/authbig", "x", 0640, 4094, 4094);
+    FAILS(chown("/fat/authbig", 4095, -1), EOVERFLOW);
+    FAILS(chown("/fat/authbig", -1, 100000), EOVERFLOW);
+    CHECK(stat("/fat/authbig", &st) == 0 && st.st_uid == 4094 && st.st_gid == 4094 && (st.st_mode & 07777) == 0640);
+    AS(5000, 5000, FAILS(open("/fat/authbig", O_RDONLY), EACCES););
+    CHECK(unlink("/fat/authbig") == 0);
+    CHECK(chown("/fat", 0, 0) == 0 && chmod("/fat", 0755) == 0);
+    FAILS(chmod("/fat", 0777), EPERM);
+    /* ext2 has 32 bits for them */
+    put_file("/authbig", "x", 0640, 100000, 0x7FFFFFF0);
+    CHECK(stat("/authbig", &st) == 0 && st.st_uid == 100000 && st.st_gid == 0x7FFFFFF0);
     CHECK(unlink("/authbig") == 0);
-    CHECK(chown("/", 0, 0) == 0 && chmod("/", 0755) == 0);
-    FAILS(chmod("/", 0777), EPERM);
     test_tmp();
     return 0;
 }

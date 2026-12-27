@@ -1,5 +1,5 @@
 # Builds the libc and every user program, installing them into DESTDIR
-# (the sysroot copied onto the FAT32 partition by the top-level makefile).
+# (the sysroot copied onto the root filesystem by the top-level makefile).
 #
 # A program is any directory userland/<prog>/ or userland/<group>/<prog>/
 # with a makefile (usually two lines including mk/prog.mk): no list to

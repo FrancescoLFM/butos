@@ -7,8 +7,6 @@
 
 #define MBR_SIGNATURE_OFF   510
 #define PART_COUNT_OFFSET   0x0C
-#define FAT32_CHS_TYPE      0x0B
-#define FAT32_LBA_TYPE      0x0C
 
 static struct blk_device devices[BLK_MAX];
 static int ndevices;
@@ -110,7 +108,8 @@ struct blk_device *blk_find(const char *name)
 struct blk_device *blk_root_partition(void)
 {
     for (int i = 1; i < ndevices; i++)
-        if (devices[i].type == FAT32_LBA_TYPE || devices[i].type == FAT32_CHS_TYPE)
+        if (devices[i].type == BLK_LINUX_TYPE || devices[i].type == BLK_FAT32_LBA_TYPE ||
+            devices[i].type == BLK_FAT32_CHS_TYPE)
             return &devices[i];
 
     return NULL;
