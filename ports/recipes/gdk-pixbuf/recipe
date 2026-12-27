@@ -1,0 +1,26 @@
+version=2.36.12
+url=https://download.gnome.org/sources/gdk-pixbuf/2.36/gdk-pixbuf-$version.tar.xz
+sha256=fff85cf48223ab60e3c3c8318e2087131b590fd6f1737e42cb3759a3b427a334
+deps="glib libpng libjpeg libX11"
+configure="--with-x11 --disable-introspection --disable-glibtest --disable-gio-sniffing --without-libtiff --with-included-loaders=ani,icns,tga,png,pnm,xbm,xpm,qtif,bmp,gif,ico,jpeg --disable-man gio_can_sniff=no"
+# All the loaders are in the library. The thumbnailer would have to run here to be built.
+# Other builds use gdk-pixbuf-csource and the library: they are also built for this machine
+prepare() {
+    sed -i.old 's/^SUBDIRS = .*/SUBDIRS = gdk-pixbuf po contrib/' Makefile.in
+    mkdir host
+    (
+        cd host
+        ../configure --prefix="$HOSTDIR" --disable-shared --disable-modules --without-libtiff --without-libjpeg \
+            --with-included-loaders=ani,icns,tga,png,pnm,xbm,xpm,qtif,gif --disable-introspection --disable-man \
+            --disable-gio-sniffing --disable-glibtest --disable-nls --without-x11 CC="$HOSTCC" $GLIB_TOOLS gio_can_sniff=no
+        make -C gdk-pixbuf -j"$JOBS"
+        make -C gdk-pixbuf install
+        mkdir -p "$HOSTDIR/lib/pkgconfig"
+        cp gdk-pixbuf-2.0.pc "$HOSTDIR/lib/pkgconfig/"
+    )
+}
+build() {
+    configure_unix
+    touch gdk-pixbuf/loaders.cache
+    make -j"$JOBS"
+}

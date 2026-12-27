@@ -1,0 +1,13 @@
+version=1.6.18
+url=https://archive.xfce.org/src/xfce/thunar/1.6/Thunar-$version.tar.bz2
+sha256=ea09e097d40757d63a39af349fbd5b23f398269e118c9651e8994e1d380e37dd
+deps="exo xfce4-panel libjpeg"
+configure="--disable-gtk-doc --disable-debug"
+# "Thunar" is a link to "thunar", and there is no such thing as both on the disk of a Mac
+install() {
+    make install DESTDIR="$PKG"
+    sed -i.old 's|Thunar --daemon|thunar --daemon|; s|^\(Try\)*Exec=Thunar|\1Exec=thunar|' \
+        "$PKG"/usr/share/dbus-1/services/* "$PKG"/usr/share/applications/*
+    rm -f "$PKG"/usr/share/dbus-1/services/*.old "$PKG"/usr/share/applications/*.old
+}
+image() { ship_all; }

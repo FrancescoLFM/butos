@@ -1,0 +1,6 @@
+version=4.12.2
+url=https://archive.xfce.org/src/xfce/xfce4-panel/4.12/xfce4-panel-$version.tar.bz2
+sha256=42058abb81b8f87691d3999627447de71c3285bcf055f308aab5cefab2de0ce9
+deps="exo garcon libwnck"
+configure="--disable-gtk-doc --disable-debug --disable-gtk3"
+image() { ship_all; }

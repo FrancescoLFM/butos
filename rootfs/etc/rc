@@ -13,6 +13,11 @@ if ifconfig eth0 > /dev/null 2>&1; then
     dhcpc -b eth0
 fi
 
+# The number of this system, for D-Bus: made at the first boot
+if [ -x /usr/bin/dbus-uuidgen ]; then
+    dbus-uuidgen --ensure
+fi
+
 # Local additions
 if [ -r /etc/rc.local ]; then
     . /etc/rc.local

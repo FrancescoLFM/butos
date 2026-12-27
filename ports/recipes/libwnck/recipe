@@ -1,0 +1,5 @@
+version=2.30.7
+url=https://download.gnome.org/sources/libwnck/2.30/libwnck-$version.tar.xz
+sha256=8be84d5333f0ade0e61af9f4cbf7685cb7cce2aa0ee32f53bac32107a81fe194
+deps="gtk2 startup-notification libXres"
+configure="--disable-introspection --disable-gtk-doc"

@@ -99,6 +99,15 @@ xorg:
 	$(MAKE) $(TARGET)
 	$(MAKE) root
 
+# The Xfce desktop with all that it takes, the X server too (doc/xfce.md): startxfce4
+.PHONY: xfce
+xfce:
+	$(call color_text,91,"[MAKE] Compilazione di Xfce")
+	$(MAKE) -C $(USERDIR)/libc
+	ports/port build xfce
+	$(MAKE) $(TARGET)
+	$(MAKE) root
+
 $(TARGET): $(BINFILE)
 	$(call color_text,91,"[MAKE] Generazione del disco avviabile")
 	mkdir -p $(QEMUDIR)

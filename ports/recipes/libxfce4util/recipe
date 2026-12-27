@@ -1,0 +1,5 @@
+version=4.12.1
+url=https://archive.xfce.org/src/xfce/libxfce4util/4.12/libxfce4util-$version.tar.bz2
+sha256=876bdefa2e13cbf68b626b2158892fb93e824e1ef59cf951123a96cefbc8881d
+deps="glib intltool"
+configure="--disable-gtk-doc --disable-debug"

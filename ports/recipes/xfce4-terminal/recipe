@@ -1,0 +1,6 @@
+version=0.6.3
+url=https://archive.xfce.org/src/apps/xfce4-terminal/0.6/xfce4-terminal-$version.tar.bz2
+sha256=912f4716c2395a14a80620ef982b4af1e2a67a8df9a1ef0b802ecae826057e08
+deps="libxfce4ui vte"
+configure="--disable-gtk-doc --disable-debug"
+image() { ship_all; }

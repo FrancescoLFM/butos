@@ -1,0 +1,27 @@
+version=2.56.4
+url=https://download.gnome.org/sources/glib/2.56/glib-$version.tar.xz
+sha256=27f703d125efb07f8a743666b580df0b4095c59fc8750e8890132c91d437504c
+deps="libffi zlib"
+configure="
+    --with-pcre=internal --disable-libmount --disable-selinux --disable-fam --disable-xattr --disable-dtrace
+    --disable-systemtap --disable-gtk-doc --disable-man --disable-coverage --disable-compile-warnings
+    glib_cv_stack_grows=no glib_cv_uscore=no ac_cv_func_posix_getpwuid_r=yes ac_cv_func_posix_getgrgid_r=yes
+    ac_cv_func_snprintf_c99=yes ac_cv_func_vsnprintf_c99=yes ac_cv_func_printf_unix98=yes"
+# Its Python scripts are from before distutils was taken away
+prepare() {
+    sed -e 's/^import distutils.version/import re/' \
+        -e 's/distutils.version.LooseVersion(v)/[int(x) for x in re.findall("[0-9]+", v)]/' \
+        -i.old gio/gdbus-2.0/codegen/utils.py
+}
+# What other builds run is on this machine, not here
+install() {
+    make install DESTDIR="$PKG"
+    for t in glib-genmarshal glib-mkenums gobject-query glib-compile-schemas glib-compile-resources gdbus-codegen; do
+        sed -i.old "s|^\([a-z_]*\)=.*/$t\$|\1=$(command -v $t)|; s|^\([a-z_]*\)=$t\$|\1=$(command -v $t)|" \
+            "$PKG"/usr/lib/pkgconfig/*.pc
+    done
+    rm -f "$PKG"/usr/lib/pkgconfig/*.old
+}
+image() {
+    ship /usr/bin/gio-querymodules /usr/bin/glib-compile-schemas /usr/bin/gsettings /usr/bin/gdbus /usr/bin/gio
+}

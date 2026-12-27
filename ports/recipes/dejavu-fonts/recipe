@@ -1,0 +1,11 @@
+version=2.37
+url=https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-$version.tar.bz2
+sha256=fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7
+build() { :; }
+install() {
+    mkdir -p "$PKG/usr/share/fonts/truetype"
+    for f in Sans Sans-Bold Sans-Oblique SansMono SansMono-Bold Serif; do
+        cp ttf/DejaVu$f.ttf "$PKG/usr/share/fonts/truetype/"
+    done
+}
+image() { ship /usr/share/fonts/truetype; }

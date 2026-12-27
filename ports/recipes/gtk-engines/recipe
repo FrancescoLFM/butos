@@ -1,0 +1,6 @@
+version=2.20.2
+url=https://download.gnome.org/sources/gtk-engines/2.20/gtk-engines-$version.tar.bz2
+sha256=15b680abca6c773ecb85253521fa100dd3b8549befeecc7595b10209d62d66b5
+deps="gtk2 intltool"
+configure="--enable-lua=no --without-system-lua --disable-schemas --disable-hc --disable-mist --disable-redmond --disable-glide --disable-crux --disable-thinice"
+image() { ship /usr/lib/gtk-2.0/2.10.0/engines /usr/share/themes; }

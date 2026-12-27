@@ -1,0 +1,5 @@
+version=1.2.2
+url=https://www.x.org/releases/individual/lib/libXres-$version.tar.xz
+sha256=9a7446f3484b9b7538ac5ee30d2c1ce9e5b7fbbaf1440e02f6cca186a1fa745f
+deps="libXext libXfixes"
+configure="--enable-malloc0returnsnull=no --without-xmlto"
