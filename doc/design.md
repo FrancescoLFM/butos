@@ -258,7 +258,9 @@ details the contract above:
   watches its directory if it is still there with the name it was opened with; writes
   through a shared `mmap` give none. A watch doesn't keep a filesystem busy.
 * Disk (`drivers/ata.c`): bus master DMA, waited for by polling, on IDE controllers that have it
-  (PIIX3 and the like); otherwise PIO.
+  (PIIX3 and the like); otherwise PIO. One disk: the first found on the two channels of the IDE
+  controllers (`fs/disk.c`), which may be any function of a PCI device. DMA is tried at boot
+  against PIO, since two controllers can be set to the same ports.
 * `getrandom` never waits: the generator is seeded at boot.
 * Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
 * Sockets (`net/`): AF_UNIX (stream, datagram, `socketpair`, names in tmpfs or ext2, since FAT32

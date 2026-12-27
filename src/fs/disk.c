@@ -2,6 +2,7 @@
 #include <mm/kheap.h>
 #include <drivers/ata.h>
 #include <drivers/pci.h>
+#include <libs/print.h>
 
 #define BYTES_TO_LONG(B, OFF) ((uint32_t) (B)[OFF] | ((uint32_t) (B)[(OFF) + 1] << 8) | \
                                ((uint32_t) (B)[(OFF) + 2] << 16) | ((uint32_t) (B)[(OFF) + 3] << 24))
@@ -43,36 +44,73 @@ disk_status disk_set_offset(struct disk *disk, uint8_t part_type) {
     return DISK_SUCCESS;
 }
 
+#define IDE_MAX 8
+
+struct ide_list {
+    struct pci_func ide[IDE_MAX];
+    int n;
+};
+
+static void add_ide(const struct pci_func *f, void *arg)
+{
+    struct ide_list *list = arg;
+
+    if (list->n < IDE_MAX)
+        list->ide[list->n++] = *f;
+}
+
+/*
+ * The first disk of the IDE controllers. The one of the chipset is usually not function 0 of its
+ * device. Controllers added to the machine come after it and take the same ports, so the last goes
+ * first; if DMA doesn't work with it, another one may be the owner of the ports.
+ */
+static struct ata_drive *find_ata_drive(void)
+{
+    struct ide_list list = { .n = 0 };
+
+    pci_find_class(IDE_CLASSCODE, IDE_SUBCLASS, add_ide, &list);
+    for (int place = 0; place < 4; place++) {
+        struct ata_drive *slow = NULL;
+
+        for (int n = list.n - 1; n >= 0; n--) {
+            struct ata_drive *drive = ata_drive_init((uint8_t) (place / 2), (uint8_t) (place % 2), &list.ide[n]);
+
+            if (drive == NULL)
+                continue;
+            if (drive->channel->bus_master != 0) {
+                if (slow != NULL)
+                    ata_drive_fini(slow);
+                return drive;
+            }
+            if (slow == NULL)
+                slow = drive;
+            else
+                ata_drive_fini(drive);
+        }
+        if (slow != NULL) {
+            printk("ata: no DMA, the disk will be slow\n");
+            return slow;
+        }
+    }
+
+    return NULL;
+}
+
 struct disk *disk_init(disk_type type) {
-    size_t len;
-    struct devs_list *devs;
     struct disk *disk = kalloc(sizeof(*disk));
     if (disk == NULL)
         return NULL;
 
     disk->type = type;
+    disk->part_offset = 0;
     switch (type) {
         case ATA_DRIVE:
-        len = pci_get_device_num();
-        devs = devs_list_init(len);
-        if (devs == NULL)
-            return NULL;
-        pci_scan_devices(devs, len);
-        disk->drive_ptr = NULL;
-        for (size_t n=0; n < devs->len; n++)
-            if (devs->buffer[n]->class_code == IDE_CLASSCODE)
-                disk->drive_ptr = (void *) ata_drive_init(0, 0, devs->buffer[n]);
-        
-        if (disk->drive_ptr == NULL) {
-            devs_list_destroy(devs);
-            kfree(disk);
-            return NULL;
-        }
-
-        devs_list_destroy(devs);
-        
-        disk->part_offset = 0;
+        disk->drive_ptr = find_ata_drive();
         break;
+    }
+    if (disk->drive_ptr == NULL) {
+        kfree(disk);
+        return NULL;
     }
     return disk;
 }

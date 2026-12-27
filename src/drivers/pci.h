@@ -59,10 +59,10 @@
 #define INT_LINE_W(DEV, IRQ)    (pci_config_write_long(DEV.bus, DEV.device_number, 0, INT_LINE_OFFSET, IRQ))
 
 #define IDE_CLASSCODE           0x1
+#define IDE_SUBCLASS            0x1
+/* Programming interface, primary channel; the secondary has the next two bits */
 #define IDE_CHANN1_NATIVE       0b00000001
 #define IDE_COMPATIBLE1         0b00000010
-#define IDE_CHANN2_NATIVE       0b00000100
-#define IDE_COMPATIBLE2         0b00000010
 
 struct pci_device_info
 {
@@ -79,12 +79,6 @@ struct pci_device_info
     uint8_t int_line;
 };
 
-
-struct devs_list
-{
-    size_t len;
-    struct pci_device_info **buffer;
-};
 
 // See https://wiki.osdev.org/PCI for more details
 
@@ -114,9 +108,5 @@ const char *pci_get_class(uint8_t classcode);
 // Returns class if subclass is generic
 const char *pci_get_subclass(uint8_t classcode, uint8_t subclasscode);
 struct pci_device_info *pci_read_device_info(uint8_t bus, uint8_t device, struct pci_device_info *pci_dev);
-uint32_t pci_get_device_num();
-void devs_list_destroy(struct devs_list *devs);
-struct devs_list *devs_list_init(size_t len);
-void pci_scan_devices(struct devs_list *devs, size_t devs_n);
 
 #endif

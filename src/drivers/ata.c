@@ -27,73 +27,95 @@ struct prd {
 #define PRD_LAST        0x8000
 #define PRD_MAX         4
 
-void switch_compatibily_mode(struct pci_device_info *pci_dev)
+/*
+ * Reads of the status before giving up on a DMA transfer. Each takes about a microsecond, less in
+ * an emulator. The first is for drives that already answered, the second to see if DMA works.
+ */
+#define DMA_POLLS       20000000
+#define DMA_POLLS_PROBE 3000000
+
+static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff,
+                                       uint32_t polls);
+
+static void ata_channel_init(struct ata_channel *channel_ptr, uint8_t channel_n, const struct pci_func *ide)
 {
-    uint32_t reg_two = REG2(pci_dev->bus, pci_dev->device_number);
+    uint8_t native = (uint8_t) (IDE_CHANN1_NATIVE << (2 * channel_n)), can_switch = (uint8_t) (IDE_COMPATIBLE1 << (2 * channel_n));
+    uint8_t prog_if = (uint8_t) (pci_func_read(ide, REG2_OFFSET) >> 8);
+    uint32_t bar4 = pci_func_read(ide, BAR4_OFFSET);
 
-    pci_dev->prog_if ^= (IDE_CHANN1_NATIVE | IDE_CHANN2_NATIVE);
-    pci_config_write_long(pci_dev->bus, pci_dev->device_number, 0, REG2_OFFSET, (reg_two & 0xFFFF00FF) | (pci_dev->prog_if << 8));
-}
-
-void ata_channels_init(struct ata_channel *channel_ptr, uint8_t channel_n, struct pci_device_info *pci_dev)
-{
-    if (channel_n == ATA_PRIMARY) {
-        if (pci_dev->prog_if & IDE_CHANN1_NATIVE && pci_dev->prog_if & IDE_COMPATIBLE1)
-            switch_compatibily_mode(pci_dev);
-        channel_ptr->base = ATA_PRIMARY_BASE;
-        channel_ptr->ctrl = ATA_PRIMARY_CTRL;
-    }
-    else if (channel_n == ATA_SECONDARY) {
-        if (pci_dev->prog_if & IDE_CHANN2_NATIVE && pci_dev->prog_if & IDE_COMPATIBLE2)
-            switch_compatibily_mode(pci_dev);
-        channel_ptr->base = ATA_SECONDARY_BASE;
-        channel_ptr->ctrl = ATA_SECONDARY_CTRL;
-    }
-
-    #ifdef DEBUG
-
-    puts("ATA channel initialized!\n");
-    printk("Using channel ports: 0x%x, 0x%x\n", channel_ptr->base, channel_ptr->ctrl);
-
-    #endif
-
+    /* The ports of the first PCs, not those of the BARs */
+    if ((prog_if & native) && (prog_if & can_switch))
+        pci_func_write(ide, REG2_OFFSET, (pci_func_read(ide, REG2_OFFSET) & 0xFFFF00FF) | ((uint32_t) (prog_if & ~native) << 8));
+    channel_ptr->base = channel_n == ATA_PRIMARY ? ATA_PRIMARY_BASE : ATA_SECONDARY_BASE;
+    channel_ptr->ctrl = channel_n == ATA_PRIMARY ? ATA_PRIMARY_CTRL : ATA_SECONDARY_CTRL;
     channel_ptr->bus_master = 0;
-    if (BAR4(pci_dev->bus, pci_dev->device_number) & 1) {
-        channel_ptr->bus_master = (uint16_t) ((BAR4(pci_dev->bus, pci_dev->device_number) & 0xFFF0) + channel_n * 8);
-        pci_enable(pci_dev->bus, pci_dev->device_number, PCI_CMD_IO | PCI_CMD_MASTER);
+    if ((bar4 & 1) && (bar4 & 0xFFF0)) {
+        channel_ptr->bus_master = (uint16_t) ((bar4 & 0xFFF0) + channel_n * 8);
+        pci_func_write_word(ide, PCI_COMMAND, (uint16_t) (pci_func_read(ide, PCI_COMMAND) | PCI_CMD_IO | PCI_CMD_MASTER));
     }
 }
 
-struct ata_drive *ata_drive_init(uint8_t channel_n, uint8_t drive_n, struct pci_device_info *pci_dev)
+/* Takes the drives of the channel out of whatever they were doing */
+static void ata_reset(struct ata_drive *drive_ptr)
 {
-    static struct ata_channel operating_channel;
-    static struct ata_drive_info ata_drive_info_dummy;
+    ata_write_ctrl(drive_ptr, ATA_REG_CONTROL, ATA_CTRL_RESET | drive_ptr->nIEN);
+    ata_drive_delay(drive_ptr);
+    ata_write_ctrl(drive_ptr, ATA_REG_CONTROL, drive_ptr->nIEN);
+    for (uint32_t i = 0; i < DMA_POLLS && (ata_read_ctrl(drive_ptr, ATA_REG_ALTSTATUS) & ATA_SR_BSY); i++);
+    ata_select_drive(drive_ptr);
+}
+
+/*
+ * Two controllers may be set to the same ports: the drive answers to both, but only one of them
+ * can move its data. DMA is used if it reads the same as PIO.
+ */
+static void ata_probe_dma(struct ata_drive *drive_ptr)
+{
+    uint8_t *pio, *dma;
+
+    if (drive_ptr->channel->bus_master == 0)
+        return;
+    pio = kalloc(2 * ATA_SECTOR_SIZE);
+    if (pio == NULL) {
+        drive_ptr->channel->bus_master = 0;
+        return;
+    }
+    dma = pio + ATA_SECTOR_SIZE;
+    if (ata_drive_access_pio(drive_ptr, ATA_READ, 1, 0, pio) == ATA_SUCCESS) {
+        /* Different in every byte, so that it can't be right by chance */
+        for (int i = 0; i < ATA_SECTOR_SIZE; i++)
+            dma[i] = (uint8_t) ~pio[i];
+        if (ata_drive_access_dma(drive_ptr, ATA_READ, 1, 0, dma, DMA_POLLS_PROBE) != ATA_SUCCESS ||
+            memcmp(pio, dma, ATA_SECTOR_SIZE) != 0)
+            drive_ptr->channel->bus_master = 0;
+    }
+    kfree(pio);
+}
+
+struct ata_drive *ata_drive_init(uint8_t channel_n, uint8_t drive_n, const struct pci_func *ide)
+{
+    struct {
+        struct ata_drive drive;     /* first: ata_drive_fini frees everything through it */
+        struct ata_channel channel;
+        struct ata_drive_info ident;
+    } *all = kcalloc(1, sizeof(*all));
     struct ata_drive *drive_ptr;
-    
-    drive_ptr = kalloc(sizeof(*drive_ptr));
-    if (drive_ptr == NULL)
+
+    if (all == NULL)
         return NULL;
-
-    ata_channels_init(&operating_channel, channel_n, pci_dev);
-
-    drive_ptr->channel = &operating_channel;
+    drive_ptr = &all->drive;
+    drive_ptr->channel = &all->channel;
+    drive_ptr->ident = &all->ident;
     drive_ptr->drive_n = drive_n & 1;
-    drive_ptr->nIEN = 0;
-    drive_ptr->ident = &ata_drive_info_dummy;
 
+    ata_channel_init(drive_ptr->channel, channel_n, ide);
     ata_disable_int(drive_ptr);
     ata_select_drive(drive_ptr);
-
-    #ifdef DEBUG
-
-    printk("Selected ATA Drive %d\n", drive_ptr->drive_n);
-    ata_drive_print_status(drive_ptr);
-
-    #endif
     if (ata_drive_identify(drive_ptr) == ATA_NOT_FOUND) {
         ata_drive_fini(drive_ptr);
         return NULL;
     }
+    ata_probe_dma(drive_ptr);
 
     return drive_ptr;
 }
@@ -174,6 +196,9 @@ ata_status ata_drive_identify(struct ata_drive *drive_ptr)
 {
     uint8_t buffer[ATA_IDENT_BYTES];
 
+    /* Nobody drives the bus: there is no channel at these ports */
+    if (ata_read(drive_ptr, ATA_REG_STATUS) == 0xFF)
+        return ATA_NOT_FOUND;
     ata_write(drive_ptr, ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
     ata_drive_delay(drive_ptr);
     if (ata_read(drive_ptr, ATA_REG_STATUS) == LOW) {
@@ -234,7 +259,8 @@ static void ata_flush(struct ata_drive *drive_ptr)
  * The controller moves the data by itself, buff is contiguous in physical memory as
  * everything the kernel allocates. Polled, like PIO: the filesystems don't expect to sleep.
  */
-static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff)
+static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff,
+                                       uint32_t polls)
 {
     static struct prd table[PRD_MAX] __attribute__((aligned(64)));
     uint16_t bm = drive_ptr->channel->bus_master;
@@ -263,8 +289,12 @@ static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t dire
     outb(bm + BM_COMMAND, dir | BM_CMD_START);
     do
         status = inb(bm + BM_STATUS);
-    while ((status & (BM_ST_ACTIVE | BM_ST_ERROR)) == BM_ST_ACTIVE);
+    while ((status & (BM_ST_ACTIVE | BM_ST_ERROR)) == BM_ST_ACTIVE && --polls > 0);
     outb(bm + BM_COMMAND, dir);
+    if (polls == 0) {
+        ata_reset(drive_ptr);
+        return ATA_SR_ERR;
+    }
     while (ata_read_ctrl(drive_ptr, ATA_REG_ALTSTATUS) & ATA_SR_BSY);
     if ((status & BM_ST_ERROR) || (ata_read(drive_ptr, ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF | ATA_SR_DRQ)))
         return ATA_SR_ERR;
@@ -320,7 +350,7 @@ static ata_status ata_drive_access(struct ata_drive *drive_ptr, uint8_t directio
     if (lba >= drive_ptr->ident->max_lba)
         return ATA_SR_ERR;
     if (drive_ptr->channel->bus_master != 0 && !((uintptr_t) buff & 1)) {
-        if (ata_drive_access_dma(drive_ptr, direction, sector_n, lba, buff) == ATA_SUCCESS)
+        if (ata_drive_access_dma(drive_ptr, direction, sector_n, lba, buff, DMA_POLLS) == ATA_SUCCESS)
             return ATA_SUCCESS;
         printk("ata: DMA error at sector %u, trying without\n", lba);
     }
