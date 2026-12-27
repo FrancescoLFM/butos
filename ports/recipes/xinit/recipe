@@ -1,0 +1,15 @@
+version=1.4.2
+url=https://www.x.org/releases/individual/app/xinit-$version.tar.xz
+sha256=b7d8dc8d22ef9f15985a10b606ee4f2aad6828befa437359934647e88d331f23
+deps="libX11"
+configure="--with-launchd=no"
+# startx is ours, theirs is written for the shell and the paths of each system
+install() {
+    make install DESTDIR="$PKG"
+    rm -rf "$PKG/usr/bin/startx" "$PKG/etc/X11"
+    mkdir -p "$PKG/etc/X11"
+    cp "$RECIPES/xinit/startx" "$PKG/usr/bin/"
+    chmod 755 "$PKG/usr/bin/startx"
+    cp "$RECIPES/xinit/xinitrc" "$PKG/etc/X11/"
+}
+image() { ship /usr/bin/xinit /usr/bin/startx /etc/X11/xinitrc; }

@@ -1,0 +1,283 @@
+#!/bin/sh
+# Builds third party software for butos (see doc/ports.md).
+#
+#   ports/port build <name>...     builds and installs each one after its dependencies
+#   ports/port rebuild <name>...   the same, from scratch (not the dependencies)
+#   ports/port fetch <name>...     only downloads the sources, dependencies included
+#   ports/port clean               removes everything built, not the downloads
+#
+# A port is a directory ports/recipes/<name>/ with a file "recipe", a piece of
+# shell that sets
+#   version, url, sha256    of the source archive (none: nothing to download)
+#   deps                    ports it needs
+#   configure               more arguments for its configure
+#   CFLAGS                  instead of -O2
+# and may define functions run inside the sources, in this order:
+#   prepare                 after the patches (*.patch, applied with -p1)
+#   build                   default: configure and make
+#   install                 default: make install into $PKG, merged into staging/
+#   image                   what goes on the disk of butos besides shared libraries and
+#                           translations: calls to "ship <path>..." or "ship_all"
+#
+# Where things go, below ports/build/:
+#   staging/    headers and libraries, as they would be in /, for the other ports
+#   image/      copied over the root filesystem by "make"
+#   host/       programs for this machine needed by some builds
+#   work/       sources being built, with their logs
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+RECIPES=$ROOT/ports/recipes
+DIST=$ROOT/ports/distfiles
+B=$ROOT/ports/build
+STAGING=$B/staging
+IMAGE=$B/image
+HOSTDIR=$B/host
+JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+
+if [ "$(uname -s)" = Darwin ]; then CROSS=${CROSS-i686-elf-}; else CROSS=${CROSS-}; fi
+HOSTCC=${HOSTCC:-cc}
+
+die() { echo "port: $*" >&2; exit 1; }
+say() { printf '\033[96m[PORT] %s\033[0m\n' "$*"; }
+
+sha256_of() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# The compiler that configure scripts see: like the native one of a Unix, it finds
+# the libc by itself. It makes programs that use shared libraries, static ones with
+# -static and libraries with -shared (which the bare i686-elf-gcc doesn't know)
+make_tools() {
+    libc=$ROOT/userland/libc
+    make -C "$libc" all >/dev/null
+    mkdir -p "$B/bin" "$STAGING/usr/include" "$STAGING/usr/lib" "$IMAGE" "$HOSTDIR/bin"
+    gccinc=$(${CROSS}gcc -m32 -print-file-name=include)
+    libgcc=$(${CROSS}gcc -m32 -print-libgcc-file-name)
+    cat > "$B/bin/butos-cc.new" <<EOF
+#!/bin/sh
+# Written by ports/port
+kind=program
+for a; do
+    # The threads are in the libc
+    shift
+    [ "\$a" != -pthread ] || continue
+    set -- "\$@" "\$a"
+    case \$a in
+    -c|-S|-E|-M|-MM|-fsyntax-only|-print-*|--version|-v|-V|-dump*|-qversion) kind=object;;
+    -shared) [ \$kind = object ] || kind=library;;
+    -static) [ \$kind = object ] || kind=static;;
+    esac
+done
+c=$libc/build
+# (Old C got away with pointers of the wrong type)
+flags="-Wno-error=incompatible-pointer-types -m32 -march=i686 -std=gnu11 -D__unix__=1 -D__unix=1 -D__butos__=1 -nostdinc
+    -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables"
+include="-isystem $STAGING/usr/include -isystem $libc/include -isystem $ROOT/include/uapi -isystem $gccinc"
+link="-nostdlib -Wl,--build-id=none -Wl,-z,noexecstack"
+dynamic="-Wl,-z,now -Wl,-z,relro -Wl,--hash-style=gnu -Wl,-rpath-link,$STAGING/usr/lib"
+case \$kind in
+object)
+    exec ${CROSS}gcc \$flags -ffunction-sections -fdata-sections "\$@" \$include;;
+library)
+    exec ${CROSS}gcc \$flags \$link \$dynamic -Wl,-shared "\$@" \$include -L$STAGING/usr/lib -L\$c/lib \$c/libc.so.1 $libgcc;;
+static)
+    exec ${CROSS}gcc \$flags \$link -static -no-pie -Wl,--gc-sections -T $ROOT/userland/mk/user.ld \\
+        \$c/crt1.o \$c/crti.o "\$@" \$include -L$STAGING/usr/lib -L\$c \$c/libc.a $libgcc \$c/libc.a \$c/crtn.o;;
+program)
+    exec ${CROSS}gcc \$flags \$link \$dynamic -no-pie -Wl,--gc-sections -Wl,-dynamic-linker,/lib/ld-butos.so.1 \\
+        \$c/crt1.o \$c/crti.o "\$@" \$include -L$STAGING/usr/lib -L\$c/lib \$c/libc.so.1 $libgcc \$c/crtn.o;;
+esac
+EOF
+    # C++ without its library: for code that can do without (harfbuzz)
+    sed -e 's/gcc /g++ -nostdlib++ /' -e 's/-Wno-error=incompatible-pointer-types //' -e 's/-std=gnu11/-std=gnu++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit/' \
+        "$B/bin/butos-cc.new" > "$B/bin/butos-c++.new"
+    hosttools=$(dirname "$(command -v glib-mkenums || echo /usr/bin/x)")
+    cat > "$B/bin/butos-pkg-config.new" <<EOF
+#!/bin/sh
+# Written by ports/port
+PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$STAGING/usr/lib/pkgconfig:$STAGING/usr/share/pkgconfig
+PKG_CONFIG_SYSROOT_DIR=$STAGING
+export PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+# The programs of glib named by its .pc files are those of this machine
+out=\$(pkg-config "\$@") || exit
+[ -z "\$out" ] || printf '%s\n' "\$out" | sed 's|$STAGING$hosttools/|$hosttools/|g'
+EOF
+    for f in butos-cc butos-c++ butos-pkg-config; do
+        chmod +x "$B/bin/$f.new"
+        mv "$B/bin/$f.new" "$B/bin/$f"
+    done
+    # The pthreads of the libc are all there is
+    mkdir -p "$STAGING/usr/lib/pkgconfig"
+    printf 'Name: pthread-stubs\nDescription: in the libc\nVersion: 0.5\n' > "$STAGING/usr/lib/pkgconfig/pthread-stubs.pc"
+    # Empty, for the sake of -lm, -lpthread and -ldl
+    cp "$libc/build/libm.a" "$libc/build/libpthread.a" "$libc/build/libdl.a" "$STAGING/usr/lib/"
+}
+
+load() {
+    [ -f "$RECIPES/$1/recipe" ] || die "no port called $1"
+    name=$1 version= url= sha256= deps= configure= CFLAGS=
+    unset -f prepare build install image 2>/dev/null || :
+    prepare() { :; }
+    build() { configure_unix && make -j"$JOBS"; }
+    install() { make install DESTDIR="$PKG"; }
+    image() { :; }
+    . "$RECIPES/$1/recipe"
+    archive=${url##*/}
+    deps=$(echo $deps)
+}
+
+# Programs of glib that builds run: those of this machine
+GLIB_TOOLS=
+for t in glib-genmarshal glib-mkenums glib-compile-resources glib-compile-schemas gdbus-codegen; do
+    GLIB_TOOLS="$GLIB_TOOLS $(echo $t | tr a-z- A-Z_)=$(command -v $t || echo $t)"
+done
+
+# configure with what every port gets. The system is called "gnu": the least that makes every
+# libtool build shared libraries, without what it thinks that only Linux has
+configure_unix() {
+    eval "set -- $(echo "$configure" | tr '\n' ' ')"
+    ./configure --host=i686-pc-gnu --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+        --enable-shared --disable-static --disable-dependency-tracking --disable-ipv6 \
+        CC="$B/bin/butos-cc" CFLAGS="${CFLAGS:--O2}" \
+        CXX="$B/bin/butos-c++" CXXFLAGS="${CFLAGS:--O2}" AR=${CROSS}ar RANLIB=${CROSS}ranlib STRIP=${CROSS}strip \
+        NM=${CROSS}nm OBJDUMP=${CROSS}objdump LD=${CROSS}ld PKG_CONFIG="$B/bin/butos-pkg-config" \
+        CC_FOR_BUILD="$HOSTCC" $GLIB_TOOLS ac_cv_func_mmap_fixed_mapped=yes \
+        ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes "$@"
+}
+
+# The libraries and the translations of a port go on the disk, whatever its image() does
+ship_common() {
+    for f in "$PKG"/usr/lib/lib*.so.*; do
+        [ -e "$f" ] || continue
+        mkdir -p "$IMAGE/usr/lib"
+        rm -f "$IMAGE/usr/lib/${f##*/}"
+        cp -R "$f" "$IMAGE/usr/lib/"
+        [ -h "$f" ] || ${CROSS}strip "$IMAGE/usr/lib/${f##*/}"
+    done
+    # Translations: only these languages
+    for l in ${LANGUAGES-it}; do
+        [ -d "$PKG/usr/share/locale/$l" ] || continue
+        mkdir -p "$IMAGE/usr/share/locale"
+        cp -R "$PKG/usr/share/locale/$l" "$IMAGE/usr/share/locale/"
+    done
+}
+
+# ship <path>... : files just installed that go on the disk, programs stripped
+ship() {
+    for f; do
+        [ -e "$PKG$f" ] || die "$name: $f was not installed"
+        mkdir -p "$IMAGE$(dirname "$f")"
+        cp -R "$PKG$f" "$IMAGE$(dirname "$f")/"
+        case $f in
+        */bin/*|*/sbin/*|*.so) ${CROSS}strip "$IMAGE$f" 2>/dev/null || :;;
+        */lib/*|*/libexec/*) [ -d "$IMAGE$f" ] || ${CROSS}strip "$IMAGE$f" 2>/dev/null || :
+            find "$IMAGE$f" -name '*.so' -type f -exec ${CROSS}strip {} + ;;
+        esac
+    done
+}
+
+# ship_all : everything installed, but what is for developers and what butos can't use (SVG icons)
+ship_all() {
+    (
+        cd "$PKG"
+        find . \( -path ./usr/include -o -path ./usr/lib/pkgconfig -o -path ./usr/share/pkgconfig -o -path './usr/lib/lib*' \
+            -o -path ./usr/share/man -o -path ./usr/share/doc -o -path ./usr/share/info -o -path ./usr/share/aclocal \
+            -o -path ./usr/share/locale -o -path ./usr/share/appdata -o -path ./usr/share/gtk-doc \
+            -o -name scalable -o -name '*.a' \) -prune -o ! -type d -print
+    ) | while read -r f; do ship "${f#.}"; done
+}
+
+fetch() {
+    [ -n "$url" ] || return 0
+    mkdir -p "$DIST"
+    if [ ! -f "$DIST/$archive" ]; then
+        say "$name: $url"
+        curl -fsSL --retry 3 -o "$DIST/$archive.part" "$url" || die "$name: can't download $url"
+        mv "$DIST/$archive.part" "$DIST/$archive"
+    fi
+    sum=$(sha256_of "$DIST/$archive")
+    [ "$sum" = "$sha256" ] || die "$archive: SHA-256 is $sum, the recipe says $sha256"
+}
+
+# Builds one port in a subshell, its output in work/<name>.log
+build_one() {
+    stamp=$B/stamps/$1
+    work=$B/work/$1
+    log=$B/work/$1.log
+    PKG=$work/.pkg
+    load "$1"
+    say "$name $version"
+    fetch
+    rm -rf "$work" "$stamp"
+    mkdir -p "$work" "$B/stamps"
+    set +e
+    (
+        set -e
+        cd "$work"
+        PATH=$HOSTDIR/bin:$PATH
+        if [ -n "$url" ]; then tar xf "$DIST/$archive" --strip-components=1; fi
+        for p in "$RECIPES/$name"/*.patch; do
+            [ ! -f "$p" ] || patch -p1 < "$p"
+        done
+        set -x
+        prepare
+        # Compiles Python modules, with an interpreter of twenty years ago in mind
+        find . -name py-compile -exec sh -c 'printf "#!/bin/sh\n" > "$1"' - {} \;
+        build
+        mkdir -p "$PKG"
+        install
+        # They point to /usr/lib of this machine; pkg-config does their job
+        find "$PKG" -name '*.la' -exec rm -f {} +
+        rm -rf "$PKG/usr/share/gtk-doc"
+        cp -R "$PKG/." "$STAGING/"
+        ship_common
+        image
+    ) > "$log" 2>&1 < /dev/null
+    status=$?
+    set -e
+    if [ $status != 0 ]; then
+        grep -n -A3 'error:|undefined reference|Error' -E "$log" | head -n 40 >&2
+        tail -n 8 "$log" >&2
+        die "$1: failed, log in $log"
+    fi
+    touch "$stamp"
+}
+
+# Up to date: built after its recipe last changed
+fresh() {
+    [ -f "$B/stamps/$1" ] && [ -z "$(find "$RECIPES/$1" -newer "$B/stamps/$1" | head -n 1)" ]
+}
+
+# Every port needed by those given, each one after its dependencies, in $order
+order=
+visit() {
+    case " $order " in *" $1 "*) return 0;; esac
+    load "$1"
+    for d in $deps; do visit "$d"; done
+    order="$order $1"
+}
+
+# A makefile knows how to build in parallel what doesn't depend on each other
+build_all() {
+    order=
+    for p; do visit "$p"; done
+    mk=$B/ports.mk
+    echo 'all:' "$@" > "$mk"
+    for p in $order; do
+        load "$p"
+        printf '%s: %s\n\t@JOBS=%s MAKEFLAGS= %s one %s\n' "$p" "$deps" "$(( (JOBS + 1) / 2 ))" "$ROOT/ports/port" "$p" >> "$mk"
+    done
+    MAKEFLAGS= make --no-print-directory -k -j4 -f "$mk"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+build)      make_tools; build_all "$@";;
+one)        fresh "$1" || build_one "$1";;
+rebuild)    make_tools; for p; do (build_one "$p"); done;;
+fetch)      for p; do visit "$p"; done; for p in $order; do (load "$p"; fetch); done;;
+clean)      rm -rf "$B";;
+*)          sed -n '2,/^set -eu/s/^# \{0,1\}//p' "$0"; exit 2;;
+esac

@@ -1,0 +1,7 @@
+version=390
+url=https://invisible-island.net/archives/xterm/xterm-$version.tgz
+sha256=75117c3cc5174a09c425ef106e69404d72f5ef05e03a5da00aaf15792d6f9c0f
+deps="libXaw ncurses"
+configure="--disable-freetype --disable-setuid --disable-setgid --disable-full-tgetent --disable-luit"
+CFLAGS="-O2 -DUSE_POSIX_TERMIOS"
+image() { ship /usr/bin/xterm; }

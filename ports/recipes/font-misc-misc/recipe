@@ -1,0 +1,16 @@
+# "fixed" in several sizes, in Unicode and in the character sets old programs ask for.
+# Not the Chinese, Japanese and Korean ones
+version=1.1.3
+url=https://www.x.org/releases/individual/font/font-misc-misc-$version.tar.xz
+sha256=79abe361f58bb21ade9f565898e486300ce1cc621d5285bec26e14b6a8618fed
+deps="bdftopcf font-util"
+prepare() { rm -f *ja.bdf *ko.bdf k14.bdf; }
+build() {
+    for f in [0-9]*.bdf; do
+        for set in 1 15; do
+            "$HOSTDIR/bin/ucs2any" "$f" "$HOSTDIR/share/fontmap/map-ISO8859-$set" ISO8859-$set
+        done
+    done
+    . "$RECIPES/font-util/fonts.sh"
+}
+install() { install_fonts; }

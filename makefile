@@ -78,12 +78,26 @@ root:
 	for d in $(SYSDIRS); do mkdir -p $(SYSROOT)/$$d; done
 	$(call color_text,91,"[MAKE] Compilazione di libc e programmi")
 	$(MAKE) -C $(USERDIR) install DESTDIR=$(CURDIR)/$(SYSROOT)
+	if [ -d ports/build/image ]; then cp -R ports/build/image/. $(SYSROOT)/; fi
 	if [ -d rootfs ]; then cp -R rootfs/. $(SYSROOT)/; fi
 	$(call color_text,91,"[MAKE] Creazione del filesystem ext2")
 # In a new file: a machine that is running goes on with the old one
 	dd if=$(BINFILE) of=$(IMG).new
 	python3 scripts/mkext2.py -s $(ROOT_MB) -t scripts/perms.table $(IMG).new $(ROOT_LBA) $(SYSROOT)
 	mv -f $(IMG).new $(IMG)
+
+# The X server and its first programs (doc/xorg.md), downloaded and built by ports/port:
+# "make xorg" once, after "make"; from then on they are in every image, until
+# "ports/port clean"
+XORG = xorg-server xkeyboard-config font-alias xinit xauth twm xsetroot setxkbmap xeyes xclock xterm
+
+.PHONY: xorg
+xorg:
+	$(call color_text,91,"[MAKE] Compilazione di X")
+	$(MAKE) -C $(USERDIR)/libc
+	ports/port build $(XORG)
+	$(MAKE) $(TARGET)
+	$(MAKE) root
 
 $(TARGET): $(BINFILE)
 	$(call color_text,91,"[MAKE] Generazione del disco avviabile")

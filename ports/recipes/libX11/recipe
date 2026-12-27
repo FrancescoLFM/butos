@@ -1,0 +1,12 @@
+version=1.8.12
+url=https://www.x.org/releases/individual/lib/libX11-$version.tar.xz
+sha256=fa026f9bb0124f4d6c808f9aef4057aad65e7b35d8ff43951cef0abe06bb9a9a
+deps="xorgproto xtrans libxcb"
+configure="--disable-specs --without-xmlto --enable-malloc0returnsnull=no --disable-thread-safety-constructor CPPFLAGS='-include sys/ioctl.h -include sys/param.h' --disable-xf86bigfont"
+# What Xlib knows about the locales: those of western Europe, out of about 60
+image() {
+    for f in locale.alias locale.dir compose.dir C en_US.UTF-8 iso8859-1 iso8859-15; do
+        ship /usr/share/X11/locale/$f
+    done
+    ship /usr/share/X11/XErrorDB
+}

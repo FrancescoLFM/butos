@@ -1,0 +1,5 @@
+version=1.7.10
+url=https://www.x.org/releases/individual/lib/libXi-$version.tar.gz
+sha256=b51e106c445a49409f3da877aa2f9129839001b24697d75a54e5c60507e9a5e3
+deps="libXext libXfixes"
+configure="--disable-specs --disable-docs --without-xmlto --without-asciidoc --enable-malloc0returnsnull=no"

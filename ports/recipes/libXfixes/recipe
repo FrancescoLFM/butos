@@ -1,0 +1,4 @@
+version=5.0.3
+url=https://www.x.org/releases/individual/lib/libXfixes-$version.tar.gz
+sha256=9ab6c13590658501ce4bd965a8a5d32ba4d8b3bb39a5a5bc9901edffc5666570
+deps="libX11"

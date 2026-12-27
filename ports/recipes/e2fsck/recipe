@@ -1,0 +1,13 @@
+# Runs on this machine: "make test" checks with it the filesystem that butos wrote
+version=1.47.3
+url=https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$version/e2fsprogs-$version.tar.xz
+sha256=857e6ef800feaa2bb4578fbc810214be5d3c88b072ea53c5384733a965737329
+build() {
+    ./configure CC="$HOSTCC" CFLAGS=-O2 --disable-nls --disable-fuse2fs --disable-defrag --disable-imager \
+        --disable-resizer --disable-uuidd --disable-e2initrd-helper --without-libarchive
+    make -j"$JOBS" libs
+    make -C e2fsck -j"$JOBS" e2fsck
+    make -C misc -j"$JOBS" mke2fs
+    make -C debugfs -j"$JOBS" debugfs
+}
+install() { cp e2fsck/e2fsck misc/mke2fs debugfs/debugfs "$HOSTDIR/bin/"; }

@@ -1,0 +1,5 @@
+version=1.0.12
+url=https://www.x.org/releases/individual/app/twm-$version.tar.xz
+sha256=aaf201d4de04c1bb11eed93de4bee0147217b7bdf61b7b761a56b2fdc276afe4
+deps="libXmu libXrandr"
+image() { ship /usr/bin/twm /usr/share/X11/twm; }

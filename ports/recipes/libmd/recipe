@@ -1,0 +1,12 @@
+# SHA-1 with the interface of the BSD libmd (sha1.c here, written for butos): what
+# the X server uses to recognize equal glyphs
+version=1
+build() {
+    "$B/bin/butos-cc" -O2 -Wall -Wextra -Werror -I"$RECIPES/libmd" -c "$RECIPES/libmd/sha1.c" -o sha1.o
+    ${CROSS}ar rcs libmd.a sha1.o
+}
+install() {
+    mkdir -p "$PKG/usr/include" "$PKG/usr/lib"
+    cp "$RECIPES/libmd/sha1.h" "$PKG/usr/include/"
+    cp libmd.a "$PKG/usr/lib/"
+}

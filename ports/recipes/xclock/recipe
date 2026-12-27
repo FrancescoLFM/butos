@@ -1,0 +1,6 @@
+version=1.1.1
+url=https://www.x.org/releases/individual/app/xclock-$version.tar.xz
+sha256=df7ceabf8f07044a2fde4924d794554996811640a45de40cb12c2cf1f90f742c
+deps="libXaw"
+configure="--without-xft"
+image() { ship /usr/bin/xclock; }

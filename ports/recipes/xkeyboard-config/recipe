@@ -1,0 +1,5 @@
+version=2.32
+url=https://www.x.org/releases/individual/data/xkeyboard-config/xkeyboard-config-$version.tar.gz
+sha256=88effbe680cb5d5b0f566e5f6aa27927aaa7f7e709f43a6af64f83eb44accece
+configure="--disable-runtime-deps --with-xkb-base=/usr/share/X11/xkb --with-xkb-rules-symlink="
+image() { ship /usr/share/X11/xkb; }
