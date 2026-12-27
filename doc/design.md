@@ -10,26 +10,26 @@ and structures; this file explains how they are used.
 init/                 MBR + real-mode loader (unchanged in principle)
 src/                  kernel, includes rooted at src/ plus include/uapi (<butos/...>)
   arch/               gdt.c (with TSS), idt.c, isr.s, pic.c, pit.c, fpu.c, context.s
-  mm/                 pmm.c, vmm.c, kheap.c
-  proc/               proc.c, sched.c, signal.c, exec.c, wait.c
-  fs/                 vfs.c, namei.c, file.c, pipe.c, fat32/, procfs.c, devfs.c, tmpfs.c
+  mm/                 pmm.c, vmm.c, vmobj.c, kheap.c
+  proc/               proc.c, sched.c, signal.c, exec.c, futex.c
+  fs/                 vfs.c, namei.c, file.c, pipe.c, ext2/, fat32/, procfs.c, devfs.c, tmpfs.c
   drivers/            vga, console (ANSI), tty (termios), keyboard, serial, rtc, ata, pci
   sys/                syscall.c (dispatch table) + sys_proc.c, sys_fs.c, sys_mm.c, ...
   libs/               kernel-only string, print (printk -> klog ring + serial), queue
 include/uapi/butos/   ABI headers shared by kernel and libc (installed to /usr/include/butos)
 userland/
-  libc/               include/, src/, crt/ -> libc.a, libm.a, crt1.o, crti.o, crtn.o
-  mk/                 prog.mk (generic program rules), user.ld (single linker script)
+  libc/               include/, src/, crt/ -> libc.so.1, libc.a, libm.a, crt1.o, crti.o, crtn.o
+  mk/                 prog.mk (generic program rules), user.ld (linker script of static programs)
   <group>/<prog>/     programs (one dir each, a 2-line makefile including prog.mk)
 rootfs/               static files copied as-is to the partition (etc/rc, etc/profile...)
 ports/tinycc/         vendored TinyCC + butos patches
 ports/mbedtls/        vendored Mbed TLS, linked into wget (doc/tls.md)
 tests/                rc.test, run.sh, kernel/, libc/, fs/, sh/, prog/, tcc/
-build/sysroot/        staging tree copied onto the FAT32 partition by `make fat`
+build/sysroot/        staging tree that `make root` turns into the ext2 partition
 ```
 
 Build products are installed into `build/sysroot/<path>` (e.g. `build/sysroot/bin/ls`);
-the top-level makefile copies the whole sysroot to the partition with `mcopy -s`.
+the top-level makefile makes the root partition of it with `scripts/mkext2.py`.
 Tests are built into `build/tests/` and copied to `/test` only on the test image.
 
 ## Physical memory
@@ -50,7 +50,7 @@ Tests are built into `build/tests/` and copied to `/test` only on the test image
 |   below 0xB0000000        | mmap area, grows down                                   |
 |   0xBFFFF000 down         | user stack, grows on fault up to 8 MiB                  |
 | 0xC0000000-0xEFFFFFFF     | kernel direct map: virt = phys + 0xC0000000             |
-| 0xF0000000-0xFFFFFFFF     | reserved                                                |
+| 0xF0000000-0xFFBFFFFF     | device registers and video memory                       |
 
 * The kernel is loaded at physical 0x100000 and linked at **0xC0100000**. Stage 2
   (`src/boot/startk.c`) identity maps and direct maps the first 16 MiB, then jumps to
@@ -89,7 +89,7 @@ Tests are built into `build/tests/` and copied to `/test` only on the test image
   (return -EINTR, or restart with SA_RESTART).
 * `pid 1` is `/sbin/init`; orphans are reparented to it. If init dies, panic.
 * `fork` copies the address space (eager copy or copy-on-write), shares open files.
-* `execve` loads static ET_EXEC i386 ELF files, closes O_CLOEXEC descriptors, resets
+* `execve` loads i386 ELF files, ET_EXEC or ET_DYN, and their interpreter, closes O_CLOEXEC descriptors, resets
   caught signals to default. Programs starting with `#!` run the named interpreter
   with the script path as argument (`#!/bin/sh` scripts).
 
@@ -115,11 +115,11 @@ mask. The restorer issues `SYS_sigreturn`. The libc always installs handlers wit
 
 ## Files
 
-* Per-process table of `OPEN_MAX` (64) slots: `struct file *` + close-on-exec flag.
+* Per-process table of `OPEN_MAX` (256) slots: `struct file *` + close-on-exec flag.
 * `struct file` (open file description, shared by dup/fork): refcount, flags (O_*),
   offset, `struct vnode *` (or a pipe/tty/device), `const struct file_ops *`
   (read, write, lseek, ioctl, poll, getdents, stat, close).
-* VFS: mount table (`/` FAT32, `/proc` procfs, `/dev` devfs, `/tmp` tmpfs), path
+* VFS: mount table (`/` ext2, `/proc` procfs, `/dev` devfs, `/tmp` tmpfs), path
   lookup with `.`, `..` and mount points, vnode cache keyed by (fs, inode number).
 * FAT32 supports long file names (read and write), rename, truncate, timestamps.
   Mode is synthesized: directories 0755, files 0755 (0555 if read-only attribute).
@@ -135,7 +135,8 @@ mask. The restorer issues `SYS_sigreturn`. The libc always installs handlers wit
 * VGA output interprets ANSI/VT100: CSI cursor movement (A B C D E F G H f d),
   erase (J K with 0/1/2), insert/delete (L M @ P), SGR colors (30-37, 40-47, 90-97,
   100-107, 38/48;5 and 38/48;2 mapped to 16 colors, 1, 7, 0), DECSC/DECRC and CSI s/u,
-  `?25h/l`, cursor position reports. 80x25, hardware cursor, bell ignored.
+  `?25h/l`, cursor position reports. Bell ignored. 80x25 on the VGA text screen, as
+  many 8x16 cells as fit on a frame buffer (doc/video.md).
 * The keyboard sends VT100/xterm sequences (arrows, Home, End, PgUp, PgDn, Ins, Del,
   F1-F12), DEL for Backspace, control codes for Ctrl+key.
 * Keymaps through `ioctl(fd, KDSETKEYMAP, "us")`.
@@ -168,26 +169,46 @@ details the contract above:
   0xC0100000, clears .bss, boot stack, calls `kmain`); the boot context becomes the
   idle process (pid 0, never in the process list).
 * Signal sets: bit `sig - 1` (`BUTOS_SIGMASK(sig)` added to `<butos/signal.h>`).
-  `SA_SIGINFO` is rejected with EINVAL; `SA_ONSTACK` is ignored.
-* Signal frame (kernel private): `[sa_restorer][sig][magic][old mask][saved regs]
+  `SA_SIGINFO` handlers get a `siginfo_t` and a `struct butos_sigcontext` (the registers,
+  not a `ucontext_t`), restored from there by sigreturn; signals are not queued.
+  `SA_ONSTACK` is ignored.
+* Signal frame (kernel private): `[sa_restorer][sig][info *][context *][magic][old mask][saved regs][info]
   [8-byte trampoline][512-byte FXSAVE area]`. The handler returns into
   `sa_restorer`, which must issue `SYS_sigreturn` with ESP either just past the return
   address (plain `mov $44,%eax; int $0x80`) or one more word up (restorer that pops
   first); the kernel checks the magic at both places. Without `SA_RESTORER` the
   return address points at the trampoline copied into the frame. The saved EFLAGS
   are sanitized (IOPL 0, IF set).
-* `fork` copies the address space eagerly (no copy-on-write; still the case after the
-  VFS phase). Heap, anonymous
-  mmap and stack pages are allocated on first touch; ELF segments are loaded eagerly.
-* `mmap` of a file is a private copy taken at map time (also with `MAP_SHARED`:
-  writes never reach the file). `mprotect(PROT_NONE)` denies new faults, but pages
+* `fork` is copy-on-write: frames are counted (`pmm_ref`), pages of private regions
+  become read-only on both sides, and the first write copies them, or takes them back if nobody
+  else has them anymore. Heap, anonymous mmap and stack pages are allocated on first touch;
+  ELF segments are loaded eagerly.
+* `mmap` of a file maps its pages (`mm/vmobj.c`), loaded at the first touch: `MAP_SHARED`
+  writes are seen by every other mapping and by `read` at once, and reach the disk with
+  `msync`, `fsync`, `sync` or the last `munmap`; `MAP_PRIVATE` copies the pages it writes.
+  Past the end of the file: SIGBUS. `MAP_SHARED | MAP_ANONYMOUS` is shared with the
+  children. There is no page cache for files that nobody maps. `mprotect(PROT_NONE)` denies new faults, but pages
   already mapped stay readable (i386 without PAE has no non-readable present page).
+  Devices with memory (`file_ops.mmap`: `/dev/fb0`) are really shared, only `MAP_SHARED`,
+  write-combining (PAT entry 1), and kept by `fork`.
+* Threads (`<butos/thread.h>`): `struct process` has what POSIX gives to a process, `struct
+  thread` (kernel stack, registers, FPU, signal mask, wait) the rest; the scheduler deals in
+  threads. `thread_create`, `thread_exit`, `set_tls` (segment 0x33, for %gs), `tkill`, `gettid`,
+  `futex` (wait with an absolute deadline, wake; words in shared memory work among
+  processes). `execve` and `exit` end the other threads. `fork` copies only the calling one.
+  An open file used by a system call survives a `close` by another thread (`fd_get`).
+* Kernel threads (`kthread_create`): processes without a pid, not in `/proc`. Only `usb`, so far.
+* PCI interrupt lines may be shared: `irq_set_handler` adds a handler, all of them are called.
+* USB (doc/usb.md): UHCI, OHCI, EHCI, xHCI, hubs, HID keyboards, mice and tablets.
 * The auxiliary vector carries AT_PHDR, AT_PHENT, AT_PHNUM, AT_PAGESZ, AT_ENTRY,
-  AT_UID, AT_GID (0), AT_NULL.
+  AT_BASE (with an interpreter), AT_UID, AT_EUID, AT_GID, AT_EGID, AT_SECURE, AT_EXECFN, AT_NULL.
+* `execve` maps the pages of the file, shared until they are written, and gives ETXTBSY to who
+  opens a running program for writing. PIE programs go at 0x08000000, the dynamic linker with
+  the mappings (doc/dynlink.md).
 * VFS (`fs/vfs.c`, `fs/namei.c`): refcounted vnodes cached by (mount, inode
-  number), mount table with `/` (FAT32 on the first FAT partition of the boot disk),
+  number), mount table with `/` (the first ext2 or FAT32 partition of the boot disk),
   `/dev` (devfs), `/proc` (procfs), `/tmp` and `/run` (tmpfs); `mount(2)` accepts `tmpfs`,
-  `procfs`/`proc`, `devfs` and `fat32`/`vfat` (one mount per block device);
+  `procfs`/`proc`, `devfs`, `ext2` and `fat32`/`vfat` (one mount per block device);
   `umount` fails with EBUSY while files, working directories or sub-mounts are in
   use. Path walks follow symlinks (ELOOP after 16) and cross mount points both
   ways. The working directory is a vnode reference; `getcwd` rebuilds the path by
@@ -196,6 +217,7 @@ details the contract above:
   working directory gives EBUSY. Files can be unlinked while open. Permissions
   are checked in `vfs.c` and `namei.c`, never by the filesystems; writing on read-only mounts
   gives EROFS; `exec` needs an execute bit (EACCES), not to read the file.
+* ext2: doc/ext2.md.
 * FAT32: long file names (read and write, UTF-8 at the system call boundary,
   case-preserving, case-insensitive lookup, `NAME~N` aliases, 255 characters), rename,
   truncate (holes are zero-filled clusters), modification/creation/access dates from
@@ -207,14 +229,14 @@ details the contract above:
   file, on `fsync`/`sync` and at reboot.
 * tmpfs: regular files (sparse 4 KiB pages), directories, hard and symbolic links,
   permissions and timestamps, limited to half of the RAM.
-* devfs: `null zero full random urandom console tty ttyS0 ptmx hda hda<N>`, `pts/<n>` and the links
+* devfs: `null zero full random urandom console tty ttyS0 ptmx fb0 input/{keyboard,mouse,event<n>} hda hda<N>`, `pts/<n>` and the links
   `fd stdin stdout stderr` into `/proc/self/fd`; nothing can be created, owners and modes
   last until the reboot (those of a pty as long as it), utime is ignored. `random` and `urandom` are the same ChaCha20
   generator, fit for keys (sources in doc/tls.md). Block devices are read/write by sector
   with no cache coherence with a mounted filesystem.
-* procfs: `self`, `<pid>/{status,stat,cmdline,cwd,fd/<n>}`, `meminfo`, `uptime`,
+* procfs: `self`, `<pid>/{status,stat,cmdline,cwd,fd/<n>}`, `meminfo`, `stat` (processor time), `uptime`,
   `loadavg` (averages always 0.00), `mounts`, `partitions`, `cpuinfo`, `version`,
-  `filesystems`. Files are snapshots taken at open; `cwd` and `fd/<n>` are magic links
+  `filesystems`, `usb`. Files are snapshots taken at open; `cwd` and `fd/<n>` are magic links
   (opening `fd/<n>` reopens the file, even after unlink, or shares the pipe).
 * Terminals (`drivers/tty.c`): `/dev/console` (VGA through the VT emulator plus COM1;
   input from the keyboard, and from COM1 while `/dev/ttyS0` is closed) and
@@ -231,12 +253,21 @@ details the contract above:
   master gives EIO once every slave descriptor is closed; closing the master hangs the
   slave up (SIGHUP + SIGCONT to the session leader and the foreground group, reads give
   end of file, writes EIO). No packet mode.
+* inotify (`fs/inotify.c`), the interface of Linux: watches are on vnodes, so on every filesystem;
+  up to 8192 in the system and 4096 events waiting in an instance. Events on a file reach who
+  watches its directory if it is still there with the name it was opened with; writes
+  through a shared `mmap` give none. A watch doesn't keep a filesystem busy.
+* Disk (`drivers/ata.c`): bus master DMA, waited for by polling, on IDE controllers that have it
+  (PIIX3 and the like); otherwise PIO.
+* `getrandom` never waits: the generator is seeded at boot.
 * Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
-* Sockets (`net/`): AF_UNIX (stream, datagram, `socketpair`, names in tmpfs, since FAT32
+* Sockets (`net/`): AF_UNIX (stream, datagram, `socketpair`, names in tmpfs or ext2, since FAT32
   has no socket files, or in the abstract namespace) and AF_INET (stream, datagram, raw). `poll`,
   `readv`/`writev`, `O_NONBLOCK`, SO_RCVTIMEO/SO_SNDTIMEO, SO_REUSEADDR, SO_BROADCAST,
   SO_KEEPALIVE, SO_BINDTODEVICE, SO_ERROR work; SO_LINGER only with a zero time (reset);
   SO_SNDBUF and the RCVBUF of streams are fixed at 64 KiB. No MSG_OOB, no IPv6.
+* `SO_PEERCRED` (AF_UNIX streams): process and effective ids of the other side when it called
+  `connect`, `listen` or `socketpair`.
 * SCM_RIGHTS (the only control message, AF_UNIX only): up to 64 descriptors in a message and
   1024 in transit in the system (ETOOMANYREFS). On a stream they are received with the
   first byte they were sent with, and a read never joins data sent with different ones.

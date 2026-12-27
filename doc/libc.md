@@ -1,6 +1,7 @@
 # The butos libc
 
-`userland/libc/` is the C library of butos user programs: a static `libc.a`
+`userland/libc/` is the C library of butos user programs: the shared
+`libc.so.1`, which is also the dynamic linker (`doc/dynlink.md`), and a static `libc.a`
 (C99 + a large POSIX subset), `libm.a` (kept for `-lm`, the math functions
 live in `libc.a`), and the startup objects `crt1.o`, `crti.o`, `crtn.o`. It
 talks to the kernel only through the ABI headers in `include/uapi/butos/`
@@ -14,6 +15,7 @@ userland/libc/
   crt/              crt1.s (_start), crti.s/crtn.s (_init/_fini frames)
   src/internal/     libc.h (private helpers), syscall.h (__sysret: -errno -> errno)
   src/start/        __libc_start: argc/argv/envp/auxv, init/fini arrays, errno, environ
+  src/ldso/         dynamic linker, <dlfcn.h>
   src/sys/          system call wrappers: file.c fs.c proc.c mm.c time.c poll.c
   src/stdio/        FILE streams, printf/scanf engines, popen, fmemopen, open_memstream
   src/stdlib/       strtod/strtol, qsort, rand, exit/atexit/abort, system, mkstemp, realpath
@@ -23,7 +25,7 @@ userland/libc/
   src/net/          inet.c (addresses), if.c, resolv.c (/etc/hosts and DNS), netdb.c (getaddrinfo, ...)
   hosttest/         host test harness (make hosttest) and the shared test cases
 userland/mk/
-  user.ld           linker script of every program (0x08048000, text and data segments)
+  user.ld           linker script of static programs (0x08048000, text and data segments)
   libc.mk           compiler/linker flags for programs using the libc
   prog.mk           generic rules for a one-program directory
 scripts/butos-gcc   cross compiler wrapper (sh)
@@ -72,8 +74,9 @@ scripts/butos-gcc -O2 -o hello hello.c
 scripts/butos-gcc -c foo.c
 ```
 
-Programs are static ELF32 executables, entry `_start`, linked at 0x08048000
-with two PT_LOAD segments (R-X text/rodata, RW- data/bss on its own page).
+Programs of `userland/` use the shared library, unless their makefile has `STATIC = 1`;
+those of `BUTOS_LINK` and of the wrapper are static. All are linked at 0x08048000, entry
+`_start`; the static ones with two PT_LOAD segments (R-X text/rodata, RW- data/bss on its own page).
 `-lm` works but is not needed.
 
 ## TinyCC on butos
@@ -96,16 +99,31 @@ The native compiler uses the installed tree directly:
 
 * Start-up: `_start` (SysV i386 stack: argc, argv, envp, auxv) ->
   `__libc_start` (environ, `__progname`, `AT_PAGESZ`, constructors) ->
-  `exit(main(...))`. `errno` is a plain global.
+  `exit(main(...))`. `errno` is one for each thread (`__errno_location`).
 * System calls: every syscall in `<butos/syscall.h>` has a POSIX wrapper
   (`read/write/open/openat/close/lseek/dup/dup2/dup3/pipe/pipe2/fcntl/ioctl/
   readv/writev/pread/pwrite/poll/select/stat/fstat/lstat/fstatat/access/
   chdir/getcwd/mkdir/rmdir/unlink/rename/link/symlink/readlink/truncate/
   chmod/chown/utime/utimes/statvfs/mount/umount/fork/vfork/execve/wait/
   waitpid/wait3/wait4/waitid/kill/getpid.../setsid/setpgid/uid-gid calls/
-  brk/sbrk/mmap/munmap/mprotect/nanosleep/clock_*/gettimeofday/times/alarm/
+  brk/sbrk/mmap/munmap/mprotect/msync/nanosleep/clock_*/gettimeofday/times/alarm/
   setitimer/sigaction/sigprocmask/sigsuspend/sigpending/pause/uname/
   sethostname/reboot/getrusage/sched_yield`, plus `syscall()`.
+* Threads (`src/thread/`): `pthread_*` (creation, join, detach, mutexes of the three types,
+  condition variables, read-write locks, barriers, spin locks, once, keys, `atfork`),
+  `<semaphore.h>`, `__thread`. The control block of a thread (`internal/pthread_impl.h`)
+  is where `%gs:0` points, right after its thread local storage; everything that waits does
+  it on a futex. malloc, stdio (a lock for each `FILE`) and `atexit` only lock once a second
+  thread exists. The libc itself has no `__thread` variables: the linker of tcc has no TLS.
+* Shared memory: `mmap(MAP_SHARED)` of files and anonymous, `shm_open` (files of `/run/shm`),
+  System V segments (`shmget`..., files of `/tmp`; `IPC_RMID` as in POSIX: who has it attached keeps
+  it, nobody else can attach it). No System V semaphores or message queues.
+* `inotify_*` (`<sys/inotify.h>`), `getrandom`, `getentropy`; `arc4random` and the names of `mkstemp`
+  come from the kernel too, never from a seed.
+* `openat`, `fstatat`, `unlinkat`, `renameat`, `linkat`, `symlinkat`, `readlinkat`, `mkdirat`, `faccessat`,
+  `fchmodat`, `fchownat`, `utimensat`, `futimens` (`src/sys/at.c`): the kernel has no such calls, they go through
+  the links of `/proc/self/fd`, so `/proc` must be mounted if the descriptor isn't `AT_FDCWD`.
+* `<stdio_ext.h>`: `__fpending`, `__fseterr` and what gnulib wants to know of a `FILE`.
 * stdio: buffered `FILE` (full/line/unbuffered, line buffering decided by
   `isatty`), `fopen/fdopen/freopen/fclose/fflush/fread/fwrite/fgets/getline/
   getdelim/ungetc/fseek(o)/ftell(o)/fgetpos/setvbuf/tmpfile/tmpnam/popen/
@@ -148,21 +166,25 @@ The native compiler uses the installed tree directly:
 * pwd.h/grp.h/shadow.h from `/etc/passwd`, `/etc/group` and `/etc/shadow` (built-in
   `root` entries when the first two are missing), `initgroups`, `lckpwdf`, `crypt`
   (SHA-256 and SHA-512), `getlogin`, `secure_getenv` (`AT_SECURE`), `err.h`, syslog (to stderr),
-  `locale.h`/`langinfo.h` (C/POSIX/C.UTF-8), `sysconf/pathconf/confstr`.
+  `locale.h`/`langinfo.h` (any name is accepted, for the message catalogs of `gettext`; the
+  behaviour is that of C.UTF-8, but for the names of days and months in Italian), `iconv` (UTF-8, UTF-16,
+  UTF-32, ASCII, ISO-8859-1 and 15, CP1252), `sysconf/pathconf/confstr`.
 * math.h: the whole C99 set for float/double/long double on the x87 FPU
   (`fsin`, `fyl2x`, `f2xm1`, `fpatan`, `fprem1`...), plus `fenv.h`.
 
 ## Limitations
 
-* Single-threaded: no pthreads, stdio locking functions are no-ops.
+* Threads: no `pthread_cancel`, one scheduling policy, no robust mutexes.
+  The tables of `getpwnam`, `gethostbyname`, `strtok` and the like are one for the whole
+  process, as POSIX allows: use the `_r` functions.
 * Time zones: always UTC (`localtime == gmtime`, `TZ` ignored).
 * Locale: only "C"/"POSIX" (multibyte functions always speak UTF-8).
-* `SA_SIGINFO` handlers are rejected (`EINVAL`), `sigaltstack` is `ENOSYS`.
+* `SA_SIGINFO` handlers get a `struct butos_sigcontext *` as context, there is no
+  `ucontext_t`; `sigaltstack` is `ENOSYS`.
 * `*at()` functions accept only `AT_FDCWD` or absolute paths (`ENOSYS`
   otherwise); `futimens`, `mkfifo` are `ENOSYS`; `mknod` is `EPERM`.
 * `fcntl` record locks always succeed (`F_GETLK` reports `F_UNLCK`), `flock`
-  is a no-op; `setitimer` only supports `ITIMER_REAL` with second resolution
-  (it is built on `alarm`).
+  is a no-op; `setitimer` only supports `ITIMER_REAL`, in steps of 10 ms.
 * `grantpt` has nothing to do: the kernel gives a terminal to whoever opened its master. `<pty.h>` has `openpty`,
   `forkpty` and `login_tty`.
 * Patterns with backreferences use only the backtracking matcher, bounded by
