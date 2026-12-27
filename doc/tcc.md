@@ -60,7 +60,7 @@ crtn.o`, entry `_start`, text at 0x08048000.
 * `config/config.h` - replaces the `config.h` of tcc's configure script:
   `TCC_TARGET_I386`, `TARGETOS_butos`, `CONFIG_TCC_STATIC` (no dlfcn),
   `CONFIG_TCC_SWITCHES "-static"` (static linking is the default and only
-  mode: no dynamic loader on butos), `CONFIG_TCC_PREDEFS` (tccdefs.h compiled
+  mode that was tried), `CONFIG_TCC_PREDEFS` (tccdefs.h compiled
   in), no bounds checker, backtraces or semaphores, the paths above.
 * `patches/*.patch` - applied (in order, `patch -p1`) to a copy of `src/` in
   `build/src`:

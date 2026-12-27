@@ -9,6 +9,7 @@ describe them correctly.
 import glob
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -25,10 +26,18 @@ def commands(rel_dir):
     if not os.path.isfile(os.path.join(directory, "makefile")):
         return []
     env = dict(os.environ, LC_ALL="C")
-    out = subprocess.run(["make", "-Bn", "-C", directory], env=env,
+    out = subprocess.run(["make", "-wBn", "-C", directory], env=env,
                          capture_output=True, text=True).stdout
     entries = []
+    dirs = [directory]      # makefiles run others (the libc, ...)
     for line in out.splitlines():
+        moved = re.match(r"make\S*: (Entering|Leaving) directory [`'](.*)'$", line)
+        if moved:
+            if moved.group(1) == "Entering":
+                dirs.append(moved.group(2))
+            elif len(dirs) > 1:
+                dirs.pop()
+            continue
         try:
             args = shlex.split(line)
         except ValueError:
@@ -38,15 +47,20 @@ def commands(rel_dir):
         for arg in args[1:]:
             if arg.endswith(SOURCE_EXT):
                 entries.append({
-                    "directory": directory,
-                    "file": os.path.normpath(os.path.join(directory, arg)),
+                    "directory": dirs[-1],
+                    "file": os.path.normpath(os.path.join(dirs[-1], arg)),
                     "arguments": args,
                 })
     return entries
 
 
 def main():
-    db = [e for d in DIRS for e in commands(d)]
+    db = {}
+    for d in DIRS:
+        for e in commands(d):
+            if os.path.exists(e["file"]):
+                db.setdefault((e["file"], tuple(e["arguments"])), e)
+    db = list(db.values())
     path = os.path.join(ROOT, "compile_commands.json")
     with open(path, "w") as f:
         json.dump(db, f, indent=2)

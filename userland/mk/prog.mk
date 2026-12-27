@@ -9,6 +9,7 @@
 #   INSTALL_DIR   install directory inside the sysroot (default: /usr/bin)
 #   LDLIBS        extra libraries/objects to link
 #   EXTRA_CFLAGS  extra compiler flags
+#   STATIC=1      links libc.a: for what must work whatever happens to /lib
 #   STRIP_ON_INSTALL=0 keeps the symbols in the installed binary
 #
 # Targets: all, install (into $(DESTDIR)$(INSTALL_DIR)), clean.
@@ -27,8 +28,13 @@ CFLAGS += -std=gnu99 $(BUTOS_CFLAGS) -Wall -Wextra -Werror -MMD -MP $(EXTRA_CFLA
 .PHONY: all
 all: $(PROG)
 
+ifeq ($(STATIC),1)
 $(PROG): $(OBJS) $(LDSCRIPT) $(LIBC_B)/libc.a
 	$(call BUTOS_LINK,$(OBJS),$@)
+else
+$(PROG): $(OBJS) $(LIBC_B)/libc.so.1
+	$(call BUTOS_LINK_DYN,$(OBJS),$@)
+endif
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

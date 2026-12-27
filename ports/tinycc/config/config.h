@@ -12,7 +12,7 @@
 #define TCC_TARGET_I386 1
 #define TARGETOS_butos 1
 
-/* No dynamic loader on butos: tcc links static ET_EXEC programs (entry
+/* tcc links static ET_EXEC programs (entry
    _start, base 0x08048000) and does not need <dlfcn.h>. */
 #define CONFIG_TCC_STATIC 1
 #define CONFIG_TCC_SWITCHES "-static"

@@ -11,8 +11,20 @@ CASES   = $(ROOT)/userland/libc/hosttest
 
 CFLAGS  = -O2 -g -std=gnu99 $(BUTOS_CFLAGS) -I$(CASES) -Wall -Wextra -Werror -MMD -MP
 
+# The same tests with the shared library, the suite "libcso"
+DEST_SO = $(ROOT)/build/tests/libcso
+SHARED  = $(addprefix so/,$(TESTS))
+
 .PHONY: all
-all: $(TESTS) $(HELPERS)
+all: $(TESTS) $(HELPERS) $(SHARED)
+
+so/%: %.o $(LIBC_B)/libc.so.1
+	@mkdir -p so
+	$(call BUTOS_LINK_DYN,$<,$@)
+
+so/pure: pure.o cases.o $(LIBC_B)/libc.so.1
+	@mkdir -p so
+	$(call BUTOS_LINK_DYN,pure.o cases.o,$@)
 
 # No built-in "%: %.c" rule: every program links the libc
 %: %.c
@@ -38,9 +50,15 @@ install: all
 	$(STRIP) --strip-debug $(addprefix $(DEST)/,$(TESTS))
 	cp $(HELPERS) $(DEST)/bin/
 	cp data/* $(DEST)/data/
+	rm -rf $(DEST_SO)
+	mkdir -p $(DEST_SO)
+	cp $(SHARED) $(DEST_SO)/
+	$(STRIP) $(DEST_SO)/*
+	cp -R $(DEST)/bin $(DEST)/data $(DEST_SO)/
 
 .PHONY: clean
 clean:
+	rm -rf so
 	rm -f $(TESTS) $(HELPERS) *.o *.d bin/*.o bin/*.d
 
 .SECONDARY:
