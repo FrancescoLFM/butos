@@ -80,6 +80,12 @@ void gdt_init(void)
         : "eax", "memory");
 }
 
+void gdt_reload_tss(void)
+{
+    gdt[5].access = 0x89;       /* ltr wants a TSS that isn't marked as busy */
+    __asm__ __volatile__ ("ltr %%ax" : : "a"(TSS_SEL) : "memory");
+}
+
 void tss_set_kernel_stack(uint32_t esp0)
 {
     tss.esp0 = esp0;

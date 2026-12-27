@@ -71,11 +71,6 @@
 #define TXD_RS          0x08
 #define TXD_DD          0x01
 
-/* PCI command register */
-#define PCI_COMMAND     0x04
-#define PCI_CMD_MEM     0x0002
-#define PCI_CMD_MASTER  0x0004
-
 #define RX_DESCS        128             /* multiples of 8 */
 #define TX_DESCS        128
 #define BUF_SIZE        2048
@@ -250,7 +245,7 @@ static void read_mac(struct e1000 *e)
 
 static void e1000_attach(uint8_t bus, uint8_t dev)
 {
-    uint32_t bar = BAR0(bus, dev), cmd;
+    uint32_t bar = BAR0(bus, dev);
     const uint8_t *m;
     struct e1000 *e;
 
@@ -266,8 +261,7 @@ static void e1000_attach(uint8_t bus, uint8_t dev)
         kfree(e);
         return;
     }
-    cmd = REG1(bus, dev) & 0xFFFF;
-    pci_config_write_long(bus, dev, 0, PCI_COMMAND, cmd | PCI_CMD_MEM | PCI_CMD_MASTER);
+    pci_enable(bus, dev, PCI_CMD_MEM | PCI_CMD_MASTER);
 
     wr(e, IMC, 0xFFFFFFFFu);
     wr(e, CTRL, rd(e, CTRL) | CTRL_RST);

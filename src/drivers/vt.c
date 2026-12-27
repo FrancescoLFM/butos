@@ -7,10 +7,27 @@
 #define DEF_FG      7
 #define DEF_BG      0
 
+/* The largest screen, as cells: 2560x1600 pixels */
+#define MAX_COLS    320
+#define MAX_ROWS    100
+
 enum vt_state { ST_NORMAL, ST_ESC, ST_CSI, ST_SKIP };
 
 /* ANSI color index (red = 1, green = 2, blue = 4) to VGA (blue = 1, green = 2, red = 4) */
 static const uint8_t ansi_to_vga[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+
+/* What the screen should show, cols cells per row, and what the display was last told to draw */
+static uint16_t cells[MAX_COLS * MAX_ROWS];
+static uint16_t shown[MAX_COLS * MAX_ROWS];
+static int cols, rows;
+static const struct vt_display *display;
+static int suspended;               /* a program owns the screen */
+/* Rows that may differ between the two, none if dirty_first > dirty_last */
+static int dirty_first, dirty_last;
+/* The cursor on the display */
+static struct {
+    int x, y, visible;
+} drawn;
 
 static int cx, cy;
 static int wrap_pending;
@@ -70,12 +87,21 @@ static void update_attr(void)
     attr = (uint8_t) ((ansi_to_vga[b & 7] | (b & 8)) << 4 | (ansi_to_vga[f & 7] | (f & 8)));
 }
 
+static void touch(int first, int last)
+{
+    dirty_first = MIN(dirty_first, first);
+    dirty_last = MAX(dirty_last, last);
+}
+
 static void fill_cells(int from, int to)
 {
     uint16_t blank = VGA_CELL(' ', attr);
 
+    if (from < to)
+        touch(from / cols, (to - 1) / cols);
+
     for (int i = from; i < to; i++)
-        VGA_TEXT[i] = blank;
+        cells[i] = blank;
 }
 
 /* Moves rows [first, last] up by n inside them, blanking the bottom ones */
@@ -85,9 +111,10 @@ static void scroll_up(int first, int last, int n)
         return;
     if (n > last - first + 1)
         n = last - first + 1;
-    memmove((void *) (VGA_TEXT + first * VGA_COLS), (void *) (VGA_TEXT + (first + n) * VGA_COLS),
-            (size_t) (last - first + 1 - n) * VGA_COLS * 2);
-    fill_cells((last - n + 1) * VGA_COLS, (last + 1) * VGA_COLS);
+    touch(first, last);
+    memmove(cells + first * cols, cells + (first + n) * cols,
+            (size_t) (last - first + 1 - n) * cols * 2);
+    fill_cells((last - n + 1) * cols, (last + 1) * cols);
 }
 
 static void scroll_down(int first, int last, int n)
@@ -96,16 +123,17 @@ static void scroll_down(int first, int last, int n)
         return;
     if (n > last - first + 1)
         n = last - first + 1;
-    memmove((void *) (VGA_TEXT + (first + n) * VGA_COLS), (void *) (VGA_TEXT + first * VGA_COLS),
-            (size_t) (last - first + 1 - n) * VGA_COLS * 2);
-    fill_cells(first * VGA_COLS, (first + n) * VGA_COLS);
+    touch(first, last);
+    memmove(cells + (first + n) * cols, cells + first * cols,
+            (size_t) (last - first + 1 - n) * cols * 2);
+    fill_cells(first * cols, (first + n) * cols);
 }
 
 static void line_feed(void)
 {
     if (cy == bottom)
         scroll_up(top, bottom, 1);
-    else if (cy < VGA_ROWS - 1)
+    else if (cy < rows - 1)
         cy++;
 }
 
@@ -124,8 +152,8 @@ static int clamp(int v, int lo, int hi)
 
 static void move_to(int x, int y)
 {
-    cx = clamp(x, 0, VGA_COLS - 1);
-    cy = clamp(y, 0, VGA_ROWS - 1);
+    cx = clamp(x, 0, cols - 1);
+    cy = clamp(y, 0, rows - 1);
     wrap_pending = 0;
 }
 
@@ -136,7 +164,7 @@ static void reset(void)
     bold = reverse = 0;
     update_attr();
     top = 0;
-    bottom = VGA_ROWS - 1;
+    bottom = rows - 1;
     autowrap = 1;
     cursor_visible = 1;
     state = ST_NORMAL;
@@ -145,15 +173,114 @@ static void reset(void)
     saved.fg = DEF_FG;
     saved.bg = DEF_BG;
     saved.bold = saved.reverse = 0;
-    fill_cells(0, VGA_ROWS * VGA_COLS);
+    fill_cells(0, rows * cols);
     move_to(0, 0);
 }
 
-void vt_init(void)
+/* Draws the cells that changed since the last time, then the cursor */
+static void flush(void)
 {
+    if (suspended)
+        return;
+    if (display->soft_cursor && drawn.visible && (!cursor_visible || drawn.x != cx || drawn.y != cy)) {
+        /* Take it away: draw what is under it */
+        display->draw(drawn.x, drawn.y, 1, &shown[drawn.y * cols + drawn.x]);
+        drawn.visible = 0;
+    }
+    for (int y = dirty_first; y <= dirty_last; y++) {
+        uint16_t *want = &cells[y * cols], *have = &shown[y * cols];
+
+        for (int x = 0; x < cols; x++) {
+            int start = x;
+
+            while (x < cols && want[x] != have[x]) {
+                have[x] = want[x];
+                x++;
+            }
+            if (x == start)
+                continue;
+            display->draw(start, y, x - start, &want[start]);
+            if (y == drawn.y && drawn.x >= start && drawn.x < x)
+                drawn.visible = 0;
+        }
+    }
+    dirty_first = rows;
+    dirty_last = -1;
+    if (drawn.x != cx || drawn.y != cy || drawn.visible != cursor_visible) {
+        display->cursor(cx, cy, cursor_visible, cells[cy * cols + cx]);
+        drawn.x = cx;
+        drawn.y = cy;
+        drawn.visible = cursor_visible;
+    }
+}
+
+/* The display shows none of the cells: draws all of them */
+static void redraw(void)
+{
+    if (suspended)
+        return;
+    display->clear();
+    for (int i = 0; i < rows * cols; i++)
+        shown[i] = (uint16_t) ~cells[i];
+    drawn.x = drawn.y = 0;
+    drawn.visible = -1;
+    touch(0, rows - 1);
+    flush();
+}
+
+void vt_init(const struct vt_display *d)
+{
+    display = d;
+    cols = d->cols;
+    rows = d->rows;
     reset();
-    vga_cursor_move(0, 0);
-    vga_cursor_show(1);
+    redraw();
+}
+
+void vt_set_display(const struct vt_display *d)
+{
+    int old_cols = cols, old_rows = rows, skip;
+    uint16_t blank = VGA_CELL(' ', 0x07);
+
+    display = d;
+    cols = clamp(d->cols, 1, MAX_COLS);
+    rows = clamp(d->rows, 1, MAX_ROWS);
+    if (cols != old_cols || rows != old_rows) {
+        /* The text stays at the top left; its last lines matter more than the first ones */
+        skip = MAX(cy - (rows - 1), 0);
+        memcpy(shown, cells, sizeof(shown));
+        for (int y = 0; y < rows; y++)
+            for (int x = 0; x < cols; x++)
+                cells[y * cols + x] = x < old_cols && y + skip < old_rows ?
+                                      shown[(y + skip) * old_cols + x] : blank;
+        top = 0;
+        bottom = rows - 1;
+        move_to(cx, cy - skip);
+        saved.x = clamp(saved.x, 0, cols - 1);
+        saved.y = clamp(saved.y - skip, 0, rows - 1);
+    }
+    dirty_first = rows;
+    dirty_last = -1;
+    redraw();
+}
+
+void vt_suspend(int on)
+{
+    if (on == suspended)
+        return;
+    suspended = on;
+    redraw();
+}
+
+int vt_suspended(void)
+{
+    return suspended;
+}
+
+void vt_get_size(int *c, int *r)
+{
+    *c = cols;
+    *r = rows;
 }
 
 void vt_set_reply(void (*reply)(const char *s))
@@ -170,8 +297,9 @@ static void put_char(uint8_t c)
             line_feed();
         }
     }
-    VGA_TEXT[cy * VGA_COLS + cx] = VGA_CELL(c, attr);
-    if (cx == VGA_COLS - 1)
+    cells[cy * cols + cx] = VGA_CELL(c, attr);
+    touch(cy, cy);
+    if (cx == cols - 1)
         wrap_pending = 1;
     else
         cx++;
@@ -344,46 +472,48 @@ static int param(int i, int def)
 
 static void erase_display(int mode)
 {
-    int pos = cy * VGA_COLS + cx;
+    int pos = cy * cols + cx;
 
     if (mode == 0)
-        fill_cells(pos, VGA_ROWS * VGA_COLS);
+        fill_cells(pos, rows * cols);
     else if (mode == 1)
         fill_cells(0, pos + 1);
     else
-        fill_cells(0, VGA_ROWS * VGA_COLS);
+        fill_cells(0, rows * cols);
 }
 
 static void erase_line(int mode)
 {
-    int start = cy * VGA_COLS;
+    int start = cy * cols;
 
     if (mode == 0)
-        fill_cells(start + cx, start + VGA_COLS);
+        fill_cells(start + cx, start + cols);
     else if (mode == 1)
         fill_cells(start, start + cx + 1);
     else
-        fill_cells(start, start + VGA_COLS);
+        fill_cells(start, start + cols);
 }
 
 static void insert_chars(int n)
 {
-    volatile uint16_t *line = VGA_TEXT + cy * VGA_COLS;
+    uint16_t *line = cells + cy * cols;
 
-    n = clamp(n, 1, VGA_COLS - cx);
-    for (int x = VGA_COLS - 1; x >= cx + n; x--)
+    n = clamp(n, 1, cols - cx);
+    touch(cy, cy);
+    for (int x = cols - 1; x >= cx + n; x--)
         line[x] = line[x - n];
-    fill_cells(cy * VGA_COLS + cx, cy * VGA_COLS + cx + n);
+    fill_cells(cy * cols + cx, cy * cols + cx + n);
 }
 
 static void delete_chars(int n)
 {
-    volatile uint16_t *line = VGA_TEXT + cy * VGA_COLS;
+    uint16_t *line = cells + cy * cols;
 
-    n = clamp(n, 1, VGA_COLS - cx);
-    for (int x = cx; x < VGA_COLS - n; x++)
+    n = clamp(n, 1, cols - cx);
+    touch(cy, cy);
+    for (int x = cx; x < cols - n; x++)
         line[x] = line[x + n];
-    fill_cells(cy * VGA_COLS + VGA_COLS - n, (cy + 1) * VGA_COLS);
+    fill_cells(cy * cols + cols - n, (cy + 1) * cols);
 }
 
 static void private_set(int on)
@@ -445,7 +575,7 @@ static void csi_dispatch(char final)
         erase_line(nparams ? params[0] : 0);
         break;
     case 'X':
-        fill_cells(cy * VGA_COLS + cx, cy * VGA_COLS + MIN(cx + n, VGA_COLS));
+        fill_cells(cy * cols + cx, cy * cols + MIN(cx + n, cols));
         break;
     case 'L':
         if (cy >= top && cy <= bottom)
@@ -474,14 +604,14 @@ static void csi_dispatch(char final)
         scroll_down(top, bottom, n);
         break;
     case 'r': {
-        int t = param(0, 1) - 1, b = param(1, VGA_ROWS) - 1;
+        int t = param(0, 1) - 1, b = param(1, rows) - 1;
 
-        if (t < b && b < VGA_ROWS) {
+        if (t < b && b < rows) {
             top = t;
             bottom = b;
         } else {
             top = 0;
-            bottom = VGA_ROWS - 1;
+            bottom = rows - 1;
         }
         move_to(0, 0);
         break;
@@ -601,7 +731,7 @@ static void vt_putc(uint8_t c)
         wrap_pending = 0;
         return;
     case '\t':
-        move_to(MIN((cx / 8 + 1) * 8, VGA_COLS - 1), cy);
+        move_to(MIN((cx / 8 + 1) * 8, cols - 1), cy);
         return;
     case '\n':
     case 0x0B:
@@ -628,17 +758,11 @@ static void vt_putc(uint8_t c)
     }
 }
 
-static void sync_cursor(void)
-{
-    vga_cursor_move(cx, cy);
-    vga_cursor_show(cursor_visible);
-}
-
 void vt_write(const char *buf, size_t n)
 {
     for (size_t i = 0; i < n; i++)
         vt_putc((uint8_t) buf[i]);
-    sync_cursor();
+    flush();
 }
 
 void vt_kputc(uint8_t a, char c)
@@ -652,5 +776,5 @@ void vt_kputc(uint8_t a, char c)
         vt_putc('\r');
     vt_putc((uint8_t) c);
     attr = old;
-    sync_cursor();
+    flush();
 }

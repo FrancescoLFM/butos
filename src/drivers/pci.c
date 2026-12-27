@@ -132,6 +132,27 @@ uint32_t pci_config_read_long(uint8_t bus, uint8_t device, uint8_t function, uin
     return data;
 }
 
+void pci_enable(uint8_t bus, uint8_t device, uint32_t bits)
+{
+    // The status bits in the high half are cleared by writing ones
+    pci_config_write_long(bus, device, 0, PCI_COMMAND, (REG1(bus, device) & 0xFFFF) | bits);
+}
+
+uint32_t pci_bar_size(uint8_t bus, uint8_t device, uint8_t offset)
+{
+    uint32_t command = REG1(bus, device) & 0xFFFF;
+    uint32_t bar = pci_config_read_long(bus, device, 0, offset), mask;
+
+    // The device must not answer at the address used to probe
+    pci_config_write_long(bus, device, 0, PCI_COMMAND, command & ~(uint32_t) (PCI_CMD_IO | PCI_CMD_MEM));
+    pci_config_write_long(bus, device, 0, offset, 0xFFFFFFFF);
+    mask = pci_config_read_long(bus, device, 0, offset) & ~0xFu;
+    pci_config_write_long(bus, device, 0, offset, bar);
+    pci_config_write_long(bus, device, 0, PCI_COMMAND, command);
+
+    return ~mask + 1;
+}
+
 const char *pci_get_class(uint8_t classcode)
 {
     if (classcode == 0xFF)

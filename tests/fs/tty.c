@@ -21,8 +21,9 @@ int main(int argc, char **argv, char **envp)
     CHECK(t.c_oflag & OPOST);
     CHECK_EQ(t.c_cc[VINTR], 3);
     CHECK_EQ(sc3(ioctl, 0, TIOCGWINSZ, &ws), 0);
-    CHECK_EQ(ws.ws_row, 25);
-    CHECK_EQ(ws.ws_col, 80);
+    /* The VGA text screen, or more on a frame buffer */
+    CHECK(ws.ws_row >= 25);
+    CHECK(ws.ws_col >= 80);
 
     /* The runner made this process group the foreground one of its terminal */
     CHECK_EQ(sc3(ioctl, 0, TIOCGPGRP, &pgrp), 0);

@@ -19,6 +19,12 @@
 #define INTLINE_OFFSET          0x0
 #define INTPIN_OFFSET           0x1
 
+/* Command register, the low half of REG1 */
+#define PCI_COMMAND             0x04
+#define PCI_CMD_IO              0x0001
+#define PCI_CMD_MEM             0x0002
+#define PCI_CMD_MASTER          0x0004
+
 #define REG0_OFFSET             0x0
 #define REG1_OFFSET             0x4
 #define REG2_OFFSET             0x8
@@ -85,6 +91,10 @@ struct devs_list
 void pci_config_write_long(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset, uint32_t value);
 uint8_t pci_read_device_status(uint8_t bus, uint8_t device);
 uint32_t pci_config_read_long(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset);
+// Sets bits (PCI_CMD_*) of the command register
+void pci_enable(uint8_t bus, uint8_t device, uint32_t bits);
+// Bytes decoded by a memory BAR (BARn_OFFSET), 0 if it doesn't exist
+uint32_t pci_bar_size(uint8_t bus, uint8_t device, uint8_t offset);
 const char *pci_get_class(uint8_t classcode);
 // Returns class if subclass is generic
 const char *pci_get_subclass(uint8_t classcode, uint8_t subclasscode);

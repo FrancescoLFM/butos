@@ -2,8 +2,10 @@
 #include <fs/vfs.h>
 #include <fs/blk.h>
 #include <drivers/pty.h>
+#include <drivers/video/fb.h>
 #include <drivers/tty.h>
 #include <arch/pit.h>
+#include <arch/panic.h>
 #include <mm/kheap.h>
 #include <libs/print.h>
 #include <libs/random.h>
@@ -13,13 +15,14 @@
 #include <butos/ioctl.h>
 #include <butos/poll.h>
 
-#define DEVFS_MAX   (16 + BLK_MAX)
+#define DEVFS_MAX   (20 + BLK_MAX)
 #define ROOT_INO    1
 /* /dev/pts/<n>, there is no struct dev_node for them */
 #define PTS_INO     1000
+#define VIDEO_GID   44      /* "video" in /etc/group */
 
 enum dev_kind {
-    DEV_NULL, DEV_ZERO, DEV_FULL, DEV_RANDOM, DEV_CONSOLE, DEV_TTY, DEV_TTYS0, DEV_BLOCK, DEV_LINK, DEV_PTMX, DEV_PTS,
+    DEV_NULL, DEV_ZERO, DEV_FULL, DEV_RANDOM, DEV_CONSOLE, DEV_TTY, DEV_TTYS0, DEV_BLOCK, DEV_LINK, DEV_PTMX, DEV_PTS, DEV_FB,
 };
 
 struct dev_node {
@@ -38,13 +41,13 @@ static size_t nnodes;
 static uint32_t mount_time;
 static const struct vnode_ops devfs_vnode_ops;
 
-static void add_node(const char *name, enum dev_kind kind, mode_t mode, uint32_t rdev, const char *link,
-                     struct blk_device *blk)
+static struct dev_node *add_node(const char *name, enum dev_kind kind, mode_t mode, uint32_t rdev,
+                                 const char *link, struct blk_device *blk)
 {
     struct dev_node *n;
 
     if (nnodes >= DEVFS_MAX)
-        return;
+        panic("devfs: too many devices");
     n = &nodes[nnodes++];
     strncpy(n->name, name, sizeof(n->name) - 1);
     n->kind = kind;
@@ -52,6 +55,8 @@ static void add_node(const char *name, enum dev_kind kind, mode_t mode, uint32_t
     n->rdev = rdev;
     n->link = link;
     n->blk = blk;
+
+    return n;
 }
 
 static void build_nodes(void)
@@ -67,6 +72,8 @@ static void build_nodes(void)
     add_node("ttyS0", DEV_TTYS0, S_IFCHR | 0600, (4 << 8) | 64, NULL, NULL);
     add_node("ptmx", DEV_PTMX, S_IFCHR | 0666, (5 << 8) | 2, NULL, NULL);
     add_node("pts", DEV_PTS, S_IFDIR | 0755, 0, NULL, NULL);
+    if (fb_device() != NULL)
+        add_node("fb0", DEV_FB, S_IFCHR | 0660, (29 << 8) | 0, NULL, NULL)->gid = VIDEO_GID;
     for (int i = 0; i < blk_count(); i++) {
         struct blk_device *b = blk_at(i);
 
@@ -378,6 +385,8 @@ static int devfs_open(struct vnode *vp, struct file *f)
         return tty_open_ctty(f);
     case DEV_PTMX:
         return pty_open_master(f);
+    case DEV_FB:
+        return fb_open(f);
     case DEV_BLOCK:
         f->ops = &blk_ops;
         f->priv = n->blk;

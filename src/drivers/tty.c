@@ -1,4 +1,5 @@
 #include <drivers/tty.h>
+#include <drivers/console.h>
 #include <drivers/keyboard.h>
 #include <fs/vfs.h>
 #include <arch/cpu.h>
@@ -581,6 +582,15 @@ static int put_int(unsigned long arg, int v)
     return copy_to_user((void *) arg, &v, sizeof(v)) ? -EFAULT : 0;
 }
 
+void tty_set_size(struct tty *t, const struct winsize *ws)
+{
+    int changed = ws->ws_row != t->ws.ws_row || ws->ws_col != t->ws.ws_col;
+
+    t->ws = *ws;
+    if (changed && t->pgrp > 0)
+        signal_pgrp(t->pgrp, SIGWINCH);
+}
+
 int tty_control(struct tty *t, unsigned long request, unsigned long arg, int master)
 {
     struct process *p = current;
@@ -630,12 +640,7 @@ int tty_control(struct tty *t, unsigned long request, unsigned long arg, int mas
     case TIOCSWINSZ:
         if (copy_from_user(&ws, (void *) arg, sizeof(ws)))
             return -EFAULT;
-        if (ws.ws_row != t->ws.ws_row || ws.ws_col != t->ws.ws_col) {
-            t->ws = ws;
-            if (t->pgrp > 0)
-                signal_pgrp(t->pgrp, SIGWINCH);
-        }
-        t->ws = ws;
+        tty_set_size(t, &ws);
         return 0;
     case TIOCGPGRP:
         if (p->ctty != t && !master)
@@ -692,9 +697,24 @@ int tty_control(struct tty *t, unsigned long request, unsigned long arg, int mas
         flush_input(t);
         wake_readers(t);
         tty_wake_room(t);
+        if (t == &tty_console)
+            console_set_graphics(0);
         irq_restore(flags);
         return 0;
     }
+    case KDSETMODE:
+        if (t != &tty_console)
+            return -ENOTTY;
+        if (!is_root() && p->ctty != t)
+            return -EPERM;
+        if (arg != KD_TEXT && arg != KD_GRAPHICS)
+            return -EINVAL;
+        console_set_graphics(arg == KD_GRAPHICS);
+        return 0;
+    case KDGETMODE:
+        if (t != &tty_console)
+            return -ENOTTY;
+        return put_int(arg, console_graphics() ? KD_GRAPHICS : KD_TEXT);
     case KDSETKEYMAP:
         if (t != &tty_console)
             return -ENOTTY;

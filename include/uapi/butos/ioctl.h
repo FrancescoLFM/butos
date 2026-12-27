@@ -32,5 +32,11 @@
 #define KDSETKEYMAP     0x4B80  /* const char *name ("it", "us") */
 #define KDGETKEYMAP     0x4B81  /* char name[16] */
 #define KDLISTKEYMAP    0x4B82  /* char buf[256]: names separated by spaces */
+/* KD_GRAPHICS: the console stops drawing on the frame buffer, a program does. Back to
+   KD_TEXT also when the last descriptor of /dev/fb0 is closed */
+#define KDSETMODE       0x4B3A  /* int KD_* */
+#define KDGETMODE       0x4B3B  /* int * */
+#define KD_TEXT         0
+#define KD_GRAPHICS     1
 
 #endif

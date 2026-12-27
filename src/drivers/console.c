@@ -33,8 +33,35 @@ void console_init(void)
     tty_init(&tty_serial, "ttyS0", serial_output, 24, 80);
     tty_serial.rdev = (4 << 8) | 64;
     vga_open();
-    vt_init();
+    vt_init(&vga_display);
     vt_set_reply(vt_reply);
+}
+
+void console_set_display(const struct vt_display *d, int width, int height)
+{
+    struct winsize ws;
+    int cols, rows;
+
+    vt_set_display(d);
+    vt_get_size(&cols, &rows);
+    ws.ws_row = (uint16_t) rows;
+    ws.ws_col = (uint16_t) cols;
+    ws.ws_xpixel = (uint16_t) width;
+    ws.ws_ypixel = (uint16_t) height;
+    tty_set_size(&tty_console, &ws);
+}
+
+void console_set_graphics(int on)
+{
+    uint32_t flags = irq_save();
+
+    vt_suspend(on != 0);
+    irq_restore(flags);
+}
+
+int console_graphics(void)
+{
+    return vt_suspended();
 }
 
 void console_putc(uint8_t color, char c)

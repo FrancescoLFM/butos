@@ -1,6 +1,7 @@
 #include <arch/panic.h>
 #include <arch/cpu.h>
 #include <include/asm.h>
+#include <drivers/console.h>
 #include <libs/print.h>
 #include <proc/proc.h>
 #include <stdarg.h>
@@ -39,6 +40,7 @@ static void panic_header(void)
     irq_disable();
     if (panicking++)
         panic_halt();
+    console_set_graphics(0);
     printk_c(RED, "\nKERNEL PANIC");
     if (current != NULL)
         printk_c(RED, " (pid %d, %s)", current->pid, current->name);

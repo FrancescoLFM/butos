@@ -1,4 +1,5 @@
 #include <drivers/vga.h>
+#include <drivers/vt.h>
 #include <include/asm.h>
 
 #define MISC_OUTPUT_READ    0x3CC
@@ -47,7 +48,7 @@ void vga_open(void)
     outb(ATTR_ADDR, (uint8_t) (mode & ~ATTR_BLINK));
 }
 
-void vga_cursor_move(int x, int y)
+static void vga_cursor_move(int x, int y)
 {
     uint16_t pos = (uint16_t) (y * VGA_COLS + x);
 
@@ -55,9 +56,32 @@ void vga_cursor_move(int x, int y)
     crtc_write(CURSOR_HIGH, (uint8_t) (pos >> 8));
 }
 
-void vga_cursor_show(int visible)
+static void vga_cursor_show(int visible)
 {
     uint8_t start = crtc_read(CURSOR_START);
 
     crtc_write(CURSOR_START, visible ? (uint8_t) (start & ~CURSOR_DISABLE) : (uint8_t) (start | CURSOR_DISABLE));
 }
+
+static void vga_draw(int x, int y, int n, const uint16_t *cells)
+{
+    volatile uint16_t *out = VGA_TEXT + y * VGA_COLS + x;
+
+    for (int i = 0; i < n; i++)
+        out[i] = cells[i];
+}
+
+static void vga_cursor(int x, int y, int visible, uint16_t cell)
+{
+    (void) cell;
+    vga_cursor_move(x, y);
+    vga_cursor_show(visible);
+}
+
+static void vga_clear(void)
+{
+}
+
+const struct vt_display vga_display = {
+    .cols = VGA_COLS, .rows = VGA_ROWS, .draw = vga_draw, .cursor = vga_cursor, .clear = vga_clear,
+};

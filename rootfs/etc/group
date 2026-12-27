@@ -3,5 +3,6 @@ tty:x:5:
 disk:x:6:
 wheel:x:10:root
 www:x:33:
+video:x:44:
 users:x:100:
 nogroup:x:65534:

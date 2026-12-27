@@ -17,6 +17,7 @@
 #include <drivers/keyboard.h>
 #include <drivers/serial.h>
 #include <drivers/rtc.h>
+#include <drivers/video/fb.h>
 #include <libs/print.h>
 #include <libs/random.h>
 
@@ -40,6 +41,7 @@ void kmain(void)
     pmm_init(mem, KERNEL_PHYS_LOAD, virt_to_phys(__kernel_end));
     kheap_init();
     fpu_init();
+    video_init();
     proc_init();
 
     printk("%s %s %s (%s), %u MiB of RAM, %u MiB usable\n", BUTOS_SYSNAME, BUTOS_RELEASE,

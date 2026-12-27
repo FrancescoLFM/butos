@@ -17,7 +17,8 @@
 # to the outside, but also keep the gateway and the DNS out of DHCP.)
 #
 # Environment: ROOT_LBA (from layout.mk, required), TIMEOUT (seconds, 300),
-# BOOTS (boots to run, 2: the second one checks what the first one wrote).
+# BOOTS (boots to run, 2: the second one checks what the first one wrote),
+# VGA (video card, std: cirrus, vmware, virtio... go through the VESA driver).
 set -u
 # The serial log is bytes, not text (the VT test writes malformed UTF-8):
 # tr and grep must not stop at an invalid sequence
@@ -27,6 +28,7 @@ export LC_ALL
 : "${ROOT_LBA:?ROOT_LBA not set (run through make test)}"
 TIMEOUT=${TIMEOUT:-300}
 BOOTS=${BOOTS:-2}
+VGA=${VGA:-std}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMG=$ROOT/qemu/test.img
 LOG=$ROOT/build/test.log
@@ -55,7 +57,7 @@ while [ $boot -le "$BOOTS" ]; do
     printf '\033[93m[TEST] Avvio %d di %d\033[0m\n' "$boot" "$BOOTS"
     out=$ROOT/build/test.boot$boot.log
     : > "$out"
-    qemu-system-x86_64 -cpu qemu64,+rdrand -display none -serial "file:$out" -no-reboot \
+    qemu-system-x86_64 -cpu qemu64,+rdrand -display none -vga "$VGA" -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -device piix3-ide,id=ide -drive id=disk,file="$IMG",format=raw,if=none \
         -device ide-hd,drive=disk,bus=ide.0 -m 512M \

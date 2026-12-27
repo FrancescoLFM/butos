@@ -84,6 +84,8 @@ size_t tty_input_room(struct tty *t);
 void tty_wake_room(struct tty *t);
 /* The device is gone: SIGHUP to its session, no more input or output */
 void tty_hangup(struct tty *t);
+/* TIOCSWINSZ: SIGWINCH to the foreground group if the size is another one */
+void tty_set_size(struct tty *t, const struct winsize *ws);
 /* ioctl; master: on behalf of the other side, which job control doesn't concern */
 int tty_control(struct tty *t, unsigned long request, unsigned long arg, int master);
 

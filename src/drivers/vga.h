@@ -7,7 +7,8 @@
 /*
  * VGA text mode 80x25: the frame buffer (two bytes per cell: character and
  * attribute, background in the high nibble) and the CRT controller cursor.
- * The terminal emulator on top of it is drivers/vt.c.
+ * The terminal emulator on top of it is drivers/vt.c. This is the screen until
+ * a frame buffer is found (drivers/video/).
  */
 
 #define VGA_COLS        80
@@ -21,7 +22,8 @@
 
 /* Finds the CRTC ports, sets the cursor shape, turns blinking off (16 background colors) */
 void vga_open(void);
-void vga_cursor_move(int x, int y);
-void vga_cursor_show(int visible);
+
+struct vt_display;
+extern const struct vt_display vga_display;
 
 #endif

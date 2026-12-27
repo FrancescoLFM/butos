@@ -74,8 +74,8 @@ int main(int argc, char **argv, char **envp)
         struct termios tio;
 
         CHECK_EQ(sc3(ioctl, fd, TIOCGWINSZ, &ws), 0);
-        CHECK_EQ(ws.ws_row, 25);
-        CHECK_EQ(ws.ws_col, 80);
+        CHECK(ws.ws_row >= 25);
+        CHECK(ws.ws_col >= 80);
         CHECK_EQ(sc3(ioctl, fd, TCGETS, &tio), 0);
         CHECK(tio.c_lflag & ICANON);
         CHECK_EQ(sc3(ioctl, fd, 0x7fff, 0), -ENOTTY);

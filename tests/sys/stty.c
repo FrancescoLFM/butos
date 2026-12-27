@@ -1,26 +1,32 @@
 /* stty on /dev/console: -a, -g round trip, flags, size */
 #include "systest.h"
 #include <termios.h>
+#include <sys/ioctl.h>
 
 int main(void)
 {
     struct termios t;
     int fd = open("/dev/console", O_RDWR), st;
-    char *out, *saved;
+    char *out, *saved, size[32], rows_cols[48];
+    struct winsize ws;
 
     if (fd < 0 || tcgetattr(fd, &t) < 0) {
         printf("SKIP: no terminal on /dev/console\n");
         return prog_done("stty");
     }
+    /* It depends on the video mode */
+    CHECK(ioctl(fd, TIOCGWINSZ, &ws) == 0, "TIOCGWINSZ");
+    snprintf(size, sizeof(size), "%d %d\n", ws.ws_row, ws.ws_col);
+    snprintf(rows_cols, sizeof(rows_cols), "rows %d; columns %d;", ws.ws_row, ws.ws_col);
     out = RUN(&st, "/bin/stty", "-F", "/dev/console", "-a");
     CHECK(st == 0 && strncmp(out, "speed ", 6) == 0 && strstr(out, "icanon") != NULL &&
-          strstr(out, "intr = ^C;") != NULL && strstr(out, "rows 25; columns 80;") != NULL,
+          strstr(out, "intr = ^C;") != NULL && strstr(out, rows_cols) != NULL,
           "stty -a: [%s]", out);
     free(out);
     out = RUN(&st, "/bin/stty", "-F", "/dev/console");
     CHECK(st == 0 && strncmp(out, "speed ", 6) == 0, "stty: [%s]", out);
     free(out);
-    EXPECT_OUT("25 80\n", 0, NULL, "/bin/stty", "-F", "/dev/console", "size");
+    EXPECT_OUT(size, 0, NULL, "/bin/stty", "-F", "/dev/console", "size");
 
     saved = RUN(&st, "/bin/stty", "-F", "/dev/console", "-g");
     CHECK(st == 0 && strchr(saved, ':') != NULL, "stty -g: [%s]", saved);
