@@ -17,6 +17,7 @@
 #include <drivers/keyboard.h>
 #include <drivers/serial.h>
 #include <drivers/rtc.h>
+#include <drivers/usb/usb.h>
 #include <drivers/video/fb.h>
 #include <libs/print.h>
 #include <libs/random.h>
@@ -53,6 +54,7 @@ void kmain(void)
     keyboard_start();
     serial_enable_input();
     net_init();
+    usb_init();
     irq_enable();
 
     err = vfs_init();

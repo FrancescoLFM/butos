@@ -2,6 +2,7 @@
 #include <fs/vfs.h>
 #include <fs/blk.h>
 #include <drivers/tty.h>
+#include <drivers/usb/usb.h>
 #include <proc/proc.h>
 #include <net/net.h>
 #include <arch/pit.h>
@@ -35,10 +36,11 @@ enum pkind {
     K_ROOT, K_SELF, K_GLOBAL, K_NET_DIR, K_NET, K_PID_DIR, K_STATUS, K_CMDLINE, K_STAT, K_CWD, K_FD_DIR, K_FD,
 };
 
-enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS };
+enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS, G_USB };
 
 static const char *const global_names[] = {
     "meminfo", "uptime", "loadavg", "mounts", "partitions", "cpuinfo", "version", "filesystems",
+    "usb",
 };
 
 /* Entries of a process directory, in order */
@@ -534,6 +536,21 @@ static pid_t last_pid(void)
     return max;
 }
 
+/* One line for each device: controller-port.port..., speed, vendor:product, drivers, name */
+static void gen_usb(struct usb_dev *dev, void *arg)
+{
+    static const char *const speeds[] = { "low", "full", "high", "super" };
+    struct text *t = arg;
+
+    add(t, "%d-%d", dev->hc->number, dev->root_port);
+    for (int i = 0; i < dev->depth; i++)
+        add(t, ".%u", (dev->route >> (4 * i)) & 0xF);
+    add(t, "\t%s\t%04x:%04x\t", speeds[dev->speed], dev->desc.vendor, dev->desc.product);
+    for (int i = 0; i < dev->nifaces; i++)
+        add(t, "%s%s", i > 0 ? "," : "", dev->ifaces[i].driver->name);
+    add(t, "%s\t%s\n", dev->nifaces == 0 ? "-" : "", dev->name);
+}
+
 static void gen_global(struct text *t, int which)
 {
     uint32_t now = ticks;
@@ -572,6 +589,9 @@ static void gen_global(struct text *t, int which)
         break;
     case G_CPUINFO:
         gen_cpuinfo(t);
+        break;
+    case G_USB:
+        usb_for_each(gen_usb, t);
         break;
     case G_VERSION:
         add(t, "%s version %s (i686-elf-gcc) %s\n", BUTOS_SYSNAME, BUTOS_RELEASE, BUTOS_VERSION);

@@ -28,7 +28,7 @@ struct idt_ptr {
 } __packed;
 
 static struct idt_entry idt[IDT_ENTRIES];
-static irq_handler_t irq_handlers[IRQ_NUM];
+static irq_handler_t irq_handlers[IRQ_NUM][IRQ_SHARED_MAX];
 
 /* 32-bit interrupt gate (interrupts disabled on entry), dpl 0 or 3 */
 static void idt_set_gate(int n, uint32_t handler, int dpl)
@@ -61,8 +61,17 @@ void idt_init(void)
 
 void irq_set_handler(int irq, irq_handler_t handler)
 {
-    irq_handlers[irq] = handler;
+    irq_handler_t *h = irq_handlers[irq];
+    int i;
+
+    for (i = 0; i < IRQ_SHARED_MAX && h[i] != NULL && h[i] != handler; i++)
+        ;
+    if (i == IRQ_SHARED_MAX)
+        panic("too many drivers on IRQ %d", irq);
+    h[i] = handler;
     irq_unmask(irq);
+    if (irq >= 8)
+        irq_unmask(2);      /* the cascade */
 }
 
 void irq_unmask(int irq)
@@ -166,8 +175,8 @@ static void irq_dispatch(struct trapframe *tf)
         end_of_interrupt(PIC2);
     end_of_interrupt(PIC1);
     random_event((uint32_t) irq);
-    if (irq_handlers[irq] != NULL)
-        irq_handlers[irq](tf);
+    for (int i = 0; i < IRQ_SHARED_MAX && irq_handlers[irq][i] != NULL; i++)
+        irq_handlers[irq][i](tf);
 }
 
 void trap_dispatch(struct trapframe *tf)

@@ -88,6 +88,21 @@ struct devs_list
 
 // See https://wiki.osdev.org/PCI for more details
 
+/* A function of a device, on any bus. (The rest of this file only knows function 0) */
+struct pci_func
+{
+    uint8_t bus, device, function;
+    uint8_t prog_if;
+    uint16_t vendor_id, device_id;
+};
+
+/* Calls fn for every function of that class and subclass, bridges crossed */
+void pci_find_class(uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *), void *arg);
+uint32_t pci_func_read(const struct pci_func *f, uint8_t offset);
+void pci_func_write(const struct pci_func *f, uint8_t offset, uint32_t value);
+/* 16 bits, for registers whose neighbours must not be written */
+void pci_func_write_word(const struct pci_func *f, uint8_t offset, uint16_t value);
+
 void pci_config_write_long(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset, uint32_t value);
 uint8_t pci_read_device_status(uint8_t bus, uint8_t device);
 uint32_t pci_config_read_long(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset);

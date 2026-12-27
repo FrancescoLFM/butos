@@ -29,7 +29,16 @@ VMNET   = -netdev user,id=n0$(subst $(space),,$(foreach f,$(FWD),$(comma)hostfwd
 # RDRAND, off in the default CPU, feeds the random numbers of the guest
 # Video card: std, cirrus, vmware, virtio...
 VGA    ?= std
-VMARGS	= -cpu qemu64,+rdrand -vga $(VGA) -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET)
+# make run USB=xhci: keyboard and tablet (a mouse that the window doesn't have to
+# grab) on a USB controller, one of these
+USB     =
+usb_xhci = qemu-xhci
+usb_ehci = usb-ehci
+usb_ohci = pci-ohci
+usb_uhci = piix3-usb-uhci
+usbargs = -device $(usb_$(USB)),id=usb -device usb-kbd,bus=usb.0 -device usb-tablet,bus=usb.0
+VMUSB   = $(if $(USB),$(usbargs))
+VMARGS	= -cpu qemu64,+rdrand -vga $(VGA) -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET) $(VMUSB)
 
 DBG    ?= gdb
 DBGSYM  = src/butos
@@ -117,6 +126,11 @@ test: all
 	$(MAKE) -C $(TESTDIR) ROOT=$(CURDIR)
 	$(call color_text,91,"[MAKE] Esecuzione dei test")
 	ROOT_LBA=$(ROOT_LBA) sh scripts/run_tests.sh
+
+# I driver USB su tutti i controller che QEMU sa emulare
+.PHONY: test-usb
+test-usb: all
+	ROOT_LBA=$(ROOT_LBA) python3 scripts/test_usb.py $(CASES)
 
 .PHONY: run
 run:

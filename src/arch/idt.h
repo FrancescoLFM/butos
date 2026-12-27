@@ -29,6 +29,8 @@ typedef void (*irq_handler_t)(struct trapframe *);
 /* Fills the IDT (exceptions, remapped IRQs, int 0x80 with DPL 3) and loads it */
 void idt_init(void);
 /* Installs the handler of an IRQ line (0-15) */
+/* PCI devices share their lines: every handler of one is called, up to this many */
+#define IRQ_SHARED_MAX  6
 void irq_set_handler(int irq, irq_handler_t handler);
 void irq_unmask(int irq);
 

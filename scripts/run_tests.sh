@@ -16,6 +16,9 @@
 # server, "cat" behind 10.0.2.100 port 7. (restrict=on would close the network
 # to the outside, but also keep the gateway and the DNS out of DHCP.)
 #
+# The second boot also has a USB controller with a keyboard and a mouse behind a
+# hub, which QEMU sends its input to (scripts/test_usb.py goes further).
+#
 # While it runs, the QEMU monitor keeps moving the mouse and pressing Scroll
 # Lock (nothing else looks at it) for tests/kernel/input.
 #
@@ -68,11 +71,15 @@ while [ $boot -le "$BOOTS" ]; do
     printf '\033[93m[TEST] Avvio %d di %d\033[0m\n' "$boot" "$BOOTS"
     out=$ROOT/build/test.boot$boot.log
     : > "$out"
+    usb=
+    [ $boot -eq 2 ] && usb="-device qemu-xhci,id=usb -device usb-hub,bus=usb.0,port=1
+        -device usb-kbd,bus=usb.0,port=1.1 -device usb-mouse,bus=usb.0,port=1.2"
+    # shellcheck disable=SC2086
     input_events 2>/dev/null | exec qemu-system-x86_64 -monitor stdio -cpu qemu64,+rdrand -display none -vga "$VGA" -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -device piix3-ide,id=ide -drive id=disk,file="$IMG",format=raw,if=none \
         -device ide-hd,drive=disk,bus=ide.0 -m 512M \
-        -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 > /dev/null &
+        -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 $usb > /dev/null &
     qpid=$!
     elapsed=0
     while kill -0 $qpid 2>/dev/null; do
