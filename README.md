@@ -4,6 +4,8 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
 
 ![image](https://user-images.githubusercontent.com/71092108/207573430-31ec90b7-d47c-4c58-ac28-358f6acdce79.png)
 
+**[How butos works](https://francescolfm.github.io/butos/)** is a book that explains it from the first sector of the disk to the desktop, in English and [Italian](https://francescolfm.github.io/butos/it/).
+
 ## What it has
 
 - **Kernel** (`src/`):

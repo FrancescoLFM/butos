@@ -18,6 +18,7 @@ Builds on Linux and macOS. `toolchain.mk` (included by every makefile) picks the
 - `make disass` — objdump of the kernel ELF.
 - `make compdb` — regenerate `compile_commands.json` (also done by `make`) via `scripts/compile_commands.py` (kernel, stage 2, every `userland/*` and `tests/*` makefile; per-file because flags and include roots differ).
 - `make xorg` — downloads and cross-compiles the X server and its programs with `ports/port` (`doc/ports.md`, `doc/xorg.md`: recipes in `ports/recipes/<name>/`, results in `ports/build/`, not in git); `make` copies `ports/build/image/` into the image when it exists. `startx` runs it. `make xfce` does the same for the Xfce desktop and its applications (`doc/xfce.md`, `startxfce4`; browser, mail, editor, screen lock...). Libraries are shared: programs needn't be rebuilt after a change to the libc.
+- `make book` / `make book-serve` — the book of `book/` (VitePress, needs Node; English at the root, Italian in `book/it/` with the same files), published on GitHub Pages by `.github/workflows/book.yml` at every push to `dev`. `scripts/check_book.py` fails if an excerpt (```` ```c [path] ````, `...` = skipped lines) isn't in the source anymore, if a cited path is missing, if the two languages differ in code, drawings or number of headings, or if the syscall table is old (`--write-syscalls`). So a change to quoted code needs the same change in both languages. Drawings: `book/.vitepress/theme/diagrams.ts`; screenshots: `ROOT_LBA=<n> python3 scripts/book_shots.py`, on a temporary image.
 - `make clean`.
 - Sub-builds: `make -C src`, `make -C src/boot`, `make -C init`, `make -C userland/init`, `make -C userland/sh`, `make -C tests ROOT=$PWD`.
 
@@ -68,4 +69,4 @@ Single CPU, ring 3 processes with one or more threads and a preemptive round-rob
 
 ## Docs
 
-`README.md` describes the directory layout; `doc/` is intended to mirror the source tree with per-file docs but is mostly empty. `TODO.md` lists the roadmap (ELF support, timers, processes, scheduling, libc).
+`book/` explains how the system works to who doesn't know kernels; `README.md` describes the directory layout; `doc/` is intended to mirror the source tree with per-file docs but is mostly empty. `TODO.md` lists the roadmap (ELF support, timers, processes, scheduling, libc).
