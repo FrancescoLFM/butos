@@ -1,5 +1,7 @@
 # Butos - a small POSIX-like operating system for i386
 
+<img src="book/public/mascot.png" alt="The mascot of butos: a reindeer with a red scarf" width="180" align="right">
+
 Butos started as a bare metal program and is now a small Unix-like operating system for 32-bit x86, booted from a raw disk image in QEMU. It is written from scratch: bootloader, kernel, C library, shell and userland. The one exception is the C compiler, a vendored port of TinyCC. Butos can build programs inside itself, and it can build its own compiler.
 
 ![image](https://user-images.githubusercontent.com/71092108/207573430-31ec90b7-d47c-4c58-ac28-358f6acdce79.png)

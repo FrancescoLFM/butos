@@ -8,8 +8,8 @@ hero:
   text: Un sistema operativo che si può leggere
   tagline: Dal primo settore del disco a un desktop con un browser. Questo libro segue tutta la strada, un meccanismo alla volta, sul codice che lo realizza.
   image:
-    src: /img/xfce.png
-    alt: Il desktop Xfce in esecuzione su butos
+    src: /mascot.png
+    alt: La mascotte di butos, una renna con la sciarpa rossa
   actions:
     - theme: brand
       text: Leggi il libro

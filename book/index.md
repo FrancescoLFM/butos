@@ -8,8 +8,8 @@ hero:
   text: An operating system you can read
   tagline: From the first sector of the disk to a desktop with a web browser. This book follows the whole way, one mechanism at a time, on the code that does it.
   image:
-    src: /img/xfce.png
-    alt: The Xfce desktop running on butos
+    src: /mascot.png
+    alt: The mascot of butos, a reindeer with a red scarf
   actions:
     - theme: brand
       text: Read the book

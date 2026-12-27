@@ -50,13 +50,13 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: false,
   srcExclude: ['node_modules/**'],
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/butos/icon.svg' }]],
+  head: [['link', { rel: 'icon', type: 'image/png', href: '/butos/icon.png' }]],
   locales: {
     root: { label: 'English', lang: 'en', description: 'How a small Unix-like operating system works, from power on to the desktop', themeConfig: theme('en') },
     it: { label: 'Italiano', lang: 'it', description: 'Come funziona un piccolo sistema operativo Unix, dall\'accensione al desktop', themeConfig: theme('it') },
   },
   themeConfig: {
-    logo: '/icon.svg',
+    logo: '/icon.png',
     socialLinks: [{ icon: 'github', link: repo }],
     search: {
       provider: 'local',

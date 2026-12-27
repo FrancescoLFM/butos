@@ -1,23 +1,34 @@
-/* Colors of the VGA palette: cyan (3), light cyan (11), brown (6) */
+/* Colors of the mascot: its coat, the cream of its belly, the red scarf */
 :root {
-  --vp-c-brand-1: #006b6b;
-  --vp-c-brand-2: #007f7f;
-  --vp-c-brand-3: #008585;
-  --vp-c-brand-soft: rgba(0, 133, 133, 0.13);
+  --vp-c-brand-1: #8f4a1e;
+  --vp-c-brand-2: #a85a28;
+  --vp-c-brand-3: #b8662f;
+  --vp-c-brand-soft: rgba(191, 126, 75, 0.16);
+  --vp-button-brand-bg: #c62a2f;
+  --vp-button-brand-hover-bg: #a81f25;
+  --vp-button-brand-active-bg: #8f181d;
   --vp-home-hero-name-color: var(--vp-c-brand-1);
-  --book-user: rgba(0, 133, 133, 0.13);
-  --book-kernel: rgba(170, 85, 0, 0.13);
+  --vp-home-hero-image-background-image: radial-gradient(circle, #f5d9ac 30%, rgba(245, 217, 172, 0) 70%);
+  --book-user: rgba(232, 170, 90, 0.24);
+  --book-kernel: rgba(198, 42, 47, 0.12);
   --book-hardware: var(--vp-c-default-soft);
 }
 
 .dark {
-  --vp-c-brand-1: #55dede;
-  --vp-c-brand-2: #35bcbc;
-  --vp-c-brand-3: #007f7f;
-  --vp-c-brand-soft: rgba(85, 222, 222, 0.15);
-  --book-user: rgba(85, 222, 222, 0.14);
-  --book-kernel: rgba(255, 170, 85, 0.15);
+  --vp-c-brand-1: #f0b880;
+  --vp-c-brand-2: #d99a5f;
+  --vp-c-brand-3: #bf7e4b;
+  --vp-c-brand-soft: rgba(240, 184, 128, 0.16);
+  /* Lighter behind the mascot, or its black outline would be lost */
+  --vp-home-hero-image-background-image: radial-gradient(circle, rgba(245, 217, 172, 0.55) 25%, rgba(245, 217, 172, 0) 70%);
+  --book-user: rgba(240, 184, 128, 0.17);
+  --book-kernel: rgba(235, 80, 80, 0.18);
 }
+
+/* The mascot is taller than wide: on a narrow screen the title comes right below */
+.VPHero .image-src { max-height: 200px; width: auto; }
+@media (min-width: 640px) { .VPHero .image-src { max-height: 270px; } }
+@media (min-width: 960px) { .VPHero .image-src { max-height: 100%; } }
 
 /* An excerpt of a source file: its path, linked, on top of the code */
 .vp-doc .excerpt { margin: 16px 0; }
