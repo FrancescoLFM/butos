@@ -41,6 +41,10 @@ That last thing uses `inotify`. A program asks the kernel to be told about a dir
 
 <Shot src="mousepad.png" alt="Mousepad with a C source file open">Mousepad, with the same file that the console compiled. It warns that you are root.</Shot>
 
+Not everything here comes from outside. The [editor of the console](../devices/terminals) has a version in a window, `gtexted`: about a thousand lines on top of GTK, while the code that colors C, shell and assembly is the same file in both. Each can open a terminal below the text. The console version had to bring its own: a [pseudo terminal](../devices/terminals) with a shell at one end and a small emulator at the other.
+
+<Shot src="gtexted.png" alt="gtexted, the editor of butos in a window, with a C source file above and a terminal below">`gtexted`, the editor of butos in a window: the program above, compiled and run below.</Shot>
+
 ## Is it usable?
 
 On the emulator, on a recent computer: yes, without hurry. If moving windows is slow, turn the compositor off. What is really missing are things that need drivers (sound, USB sticks) or that need a modern browser: a large part of today's web is made of JavaScript.

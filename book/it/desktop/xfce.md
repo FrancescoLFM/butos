@@ -41,6 +41,10 @@ Quest'ultima cosa usa `inotify`. Un programma chiede al kernel di essere avvisat
 
 <Shot src="mousepad.png" alt="Mousepad con un file sorgente C aperto">Mousepad, con lo stesso file compilato nella console. Avverte che sei root.</Shot>
 
+Non tutto qui viene da fuori. L'[editor della console](../devices/terminals) ha una versione a finestra, `gtexted`: un migliaio di righe sopra GTK, mentre il codice che colora C, shell e assembly è lo stesso file per entrambi. Tutti e due possono aprire un terminale sotto il testo. La versione per la console ha dovuto portarsi il suo: uno [pseudo terminale](../devices/terminals) con una shell a un capo e un piccolo emulatore all'altro.
+
+<Shot src="gtexted.png" alt="gtexted, l'editor di butos a finestra, con un file sorgente C sopra e un terminale sotto">`gtexted`, l'editor di butos a finestra: sopra il programma, sotto la sua compilazione e l'esecuzione.</Shot>
+
 ## Si può usare?
 
 Nell'emulatore, su un computer recente: sì, senza fretta. Se spostare le finestre è lento, conviene spegnere il compositor. Quello che manca davvero sono le cose che hanno bisogno di driver (audio, chiavette USB) o di un browser moderno: gran parte del web di oggi è fatta di JavaScript.
