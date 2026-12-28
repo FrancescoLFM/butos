@@ -53,7 +53,7 @@ Butos può partire da una chiavetta. Il kernel deve ritrovare da solo il disco d
 
 ## Limiti
 
-Funzionano solo tastiere, mouse, tavolette, dischi e hub. E tutto è stato provato solo in QEMU: su sette controller emulati, ma non su uno vero. Alcune parti, come i dispositivi a bassa velocità e il togliere il controller al BIOS, sono state scritte seguendo le specifiche e mai eseguite. `doc/usb.md` dice quali.
+Funzionano solo tastiere, mouse, tavolette, dischi e hub. E quasi tutto è stato provato solo in QEMU, su sette controller emulati. L'unico computer vero, finora, è un vecchio ThinkPad, che parte da una chiavetta. Alcune parti, come i dispositivi a bassa velocità e il togliere il controller al BIOS, sono state scritte seguendo le specifiche, e nessun test le copre. `doc/usb.md` dice quali.
 
 ## Provalo tu
 

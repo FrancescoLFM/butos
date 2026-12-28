@@ -24,7 +24,7 @@
 - audio, dischi rimovibili
 
 ## Kernel
-- USB: prove su hardware vero
+- USB: prove su altro hardware vero (finora un vecchio ThinkPad, da chiavetta)
 - priorità nello scheduler (`nice`)
 - ext2: `fsck` dentro butos, journal
 - capability, limiti di risorse (`setrlimit`), quote

@@ -53,7 +53,7 @@ Butos can start from a stick. The kernel has to find again, by itself, the disk 
 
 ## Limits
 
-Only keyboards, mice, tablets, disks and hubs work. And everything has been tried only in QEMU: on seven emulated controllers, but not on a real one. Some parts, such as low speed devices and taking the controller away from the BIOS, were written from the specifications and never executed. `doc/usb.md` says which ones.
+Only keyboards, mice, tablets, disks and hubs work. And almost everything has been tried only in QEMU, on seven emulated controllers. The one real computer so far is an old ThinkPad, which starts from a stick. Some parts, such as low speed devices and taking the controller away from the BIOS, were written from the specifications, and no test covers them. `doc/usb.md` says which ones.
 
 ## Try it
 

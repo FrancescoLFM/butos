@@ -6,7 +6,7 @@ What butos doesn't do, in one place. Some are choices, others are work not done 
 
 - **One processor**, 32 bits, BIOS boot. No UEFI, no 64-bit version.
 - **768 MiB of memory** at most: what is beyond isn't used.
-- Tried only in QEMU. The drivers cover the hardware that QEMU emulates.
+- Tried in QEMU and, so far, on one real computer, an old ThinkPad. The drivers cover the hardware that QEMU emulates.
 - No sound, no SATA in native mode (AHCI), no wireless, no power management beyond turning off.
 
 ## Kernel

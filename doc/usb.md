@@ -84,9 +84,10 @@ In the guest, `evtest` prints the events of `/dev/input`.
 
 ## Limits
 
-* It has only run in QEMU, on seven emulated controllers. QEMU has no low speed devices, no
+* It has run in QEMU, on seven emulated controllers, and on one real computer, an old
+  ThinkPad started from a stick. QEMU has no low speed devices, no
   USB 2 hubs and no BIOS that holds on to a controller: low speed, the split transactions
-  of `ehci.c` and the handover are written from the specifications and never tried.
+  of `ehci.c` and the handover are written from the specifications, and no test covers them.
 * No isochronous transfers, no suspend.
 * While a disk works the whole system waits for it, and sticks are slow. Those of USB 3 are
   only used one command at a time (no UAS).
