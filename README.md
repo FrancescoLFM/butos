@@ -37,7 +37,7 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
   - Text tools: `grep sed sort uniq cut tr diff cmp od hexdump more find xargs expr` and more.
   - System tools: `ps kill stty df du free mount lsblk lscpu dmesg uname reboot` and more.
   - `make`.
-  - The full-screen editor `texted`.
+  - The full-screen editor `texted`, with syntax highlighting (C, shell, assembly), and `gtexted`, the same in a window; both can open a terminal below the text.
 - **Native C compiler**: `tcc` (also `cc`, `c99`, `ar`) runs inside butos, links against the butos libc, and supports `-run` (`doc/tcc.md`).
 
 Design and ABI are described in `doc/design.md`. The syscall numbers and shared structures are in `include/uapi/butos/`.

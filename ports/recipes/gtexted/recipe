@@ -1,0 +1,15 @@
+# The editor of butos in a window: userland/texted/gtk, with the colors of userland/texted
+version=1
+deps="gtk2 vte"
+sources="userland/texted/gtk userland/texted/syntax.c userland/texted/syntax.h"
+build() {
+    "$B/bin/butos-cc" -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -o gtexted \
+        "$ROOT/userland/texted/gtk/gtexted.c" "$ROOT/userland/texted/syntax.c" \
+        $("$B/bin/butos-pkg-config" --cflags --libs gtk+-2.0 vte)
+}
+install() {
+    mkdir -p "$PKG/usr/bin" "$PKG/usr/share/applications"
+    cp gtexted "$PKG/usr/bin/"
+    cp "$ROOT/userland/texted/gtk/gtexted.desktop" "$PKG/usr/share/applications/"
+}
+image() { ship_all; }

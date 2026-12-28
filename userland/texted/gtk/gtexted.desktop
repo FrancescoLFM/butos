@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Texted
+GenericName=Text Editor
+GenericName[it]=Editor di testo
+Comment=Edit text, C, shell and assembly
+Comment[it]=Modifica testo, C, shell e assembly
+Exec=gtexted %f
+Icon=accessories-text-editor
+Terminal=false
+Categories=GTK;Utility;TextEditor;
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-asm;application/x-shellscript;text/x-makefile;

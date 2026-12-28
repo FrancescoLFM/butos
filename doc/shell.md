@@ -175,7 +175,52 @@ status bar with file name, modified flag, line count and cursor position.
 | Ctrl+G | go to line |
 | Ctrl+K / Ctrl+U | cut the line (repeat to cut several) / paste them |
 | Ctrl+L | toggle line numbers |
+| Ctrl+T | open a terminal in the lower half; then, switch between it and the text |
+| Ctrl+Y | language of the colors: none, C, shell, assembly, NASM, that of the file |
 | Ctrl+R | redraw |
 
 Tabs in a file are kept and shown as 8 columns; long lines scroll
-horizontally. `texted --self-test` checks the buffer code.
+horizontally. `texted --self-test` checks the buffer code and the colors.
+
+C, shell and assembly are colored. The language comes from the name of the file (`.c .h`,
+`.sh .bash .ksh`, `/etc/rc`, `/etc/profile`, `.profile` and the like, `.s .S` for GNU as, `.asm .nasm`
+for the syntax of NASM), otherwise from a `#!` line that names a shell. The status bar says which one
+it is.
+
+`userland/texted/syntax.c` does it, for the editor below too. It isn't a parser: it goes through a line
+at a time, from the state in which the one before ended (inside a comment, a string, a here-document,
+a `$(...)` in a string...). An editor keeps the state at the end of every line, and after a change
+starts again from that line, up to the last one on the screen. A language is a function that gives a
+class to every byte and returns the state; it goes in the `switch` of `hl_line`, with its names in
+`hl_detect` and a few lines in `hl_self_test`.
+
+The colors are named among the 16 of the terminal: in the terminals of the desktop they are those of
+`gtexted` (`doc/xfce.md`), on the console those of a PC.
+
+### The terminal inside
+
+Ctrl+T runs `$SHELL` in the lower half of the screen, in the directory of the file. While the terminal has the keyboard,
+every key goes to it except Ctrl+T, which goes back to the text; the last line says so. `exit` closes
+it, and so does leaving the editor (the shell gets SIGHUP).
+
+`userland/texted/term.c` is a small terminal emulator: the shell runs on a pseudo terminal, what it writes changes a
+grid of cells, and the editor draws the cells. It knows what full-screen programs of butos use (colors, scroll
+region, alternate screen, line drawing), so `texted` runs inside itself. There is no scrollback.
+
+### In a window: `gtexted`
+
+`/usr/bin/gtexted [file]`, or "Texted" in the menu of Xfce: the same colors in a GTK 2 window
+(`userland/texted/gtk`), with undo, the clipboard, menus and the mouse. It is built by `ports/port`
+(`make xfce`, or `ports/port build gtexted`), since it takes GTK.
+
+The keys are those of desktop programs: Ctrl+N new, O open, S save, Shift+S save as, Q quit, Z undo,
+Shift+Z redo, X C V clipboard, F find (Enter next, Shift+Enter previous, Esc closes), F3 and Shift+F3
+next and previous match, G go to line, L line numbers. Ctrl+K cuts a line as in the terminal, but into the
+clipboard, and Tab inserts spaces there too. The language is in "View", "Colors".
+
+Ctrl+T, or "View", "Terminal", opens a terminal below the text, here with the widget of the terminal of Xfce (VTE):
+scrollback, and the mouse to select. Ctrl+Shift+C and Ctrl+Shift+V copy and paste in it. The other keys work as in
+the console version: all to the shell but Ctrl+T.
+
+Files that aren't UTF-8 are taken for Latin-1 and saved as such, or in UTF-8 if they got other
+characters. Both editors end lines with `\n` and don't keep `\r\n`.

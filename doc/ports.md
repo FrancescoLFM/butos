@@ -50,5 +50,7 @@ What to expect of a new port:
   `-fgnu89-inline` (undefined symbols, that only show when a plugin is loaded).
 * A program that must be root goes in `scripts/perms.table` with a `?` before its path: it may
   not be on the disk.
+* A program of this repository that needs a port is a recipe without `url`, whose `sources` say which
+  files to build it again for: `ports/recipes/gtexted/recipe`.
 * After changing a library, or the libc, programs don't need to be built again, unless its
   interface has changed.
