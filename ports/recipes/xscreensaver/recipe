@@ -5,7 +5,9 @@ deps="gtk2 libxml2 libXt libXmu libXScrnSaver libXrandr libXinerama"
 configure="pkg_config=$B/bin/butos-pkg-config CPP=\"$B/bin/butos-cc -E\" --x-includes=$STAGING/usr/include --x-libraries=$STAGING/usr/lib --with-gtk --without-gl --without-xft --without-pam --without-kerberos --with-shadow --without-setuid-hacks --without-setcap-hacks --without-login-manager --with-pixbuf --with-jpeg --without-motif --with-app-defaults=/usr/share/X11/app-defaults --with-hackdir=/usr/lib/xscreensaver --with-configdir=/usr/share/xscreensaver/config --without-text-file --without-proc-interrupts --without-proc-oom --with-browser=netsurf"
 # The folders of GTK are asked to pkg-config, that says where they are here.
 # The fonts are those of the X server; no window with its name at every start
+# configure wants bc only for a sum, that the shell can do
 prepare() {
+    sed -i.old 's/| bc\( 2>\/dev\/null\)*`/| (read -r e; echo $((e)))`/' configure
     sed -i.old -e 's/( gcc -c/( $CC -c/' -e 's/`$pkg_config --variable=prefix gtk+-2.0`/\/usr/' configure
     sed -i.old '/include <errno.h>/a\
 #include <assert.h>' utils/xshm.c

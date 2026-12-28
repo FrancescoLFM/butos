@@ -21,6 +21,9 @@
 # disk is on the IDE controller of the chipset, like with -hda, instead of one
 # added to the machine, like in "make run".
 #
+# The flushes of the guest don't reach the disk of the host (cache=unsafe): on btrfs
+# they take so long that tests/fs/ext2 times out, and the image is thrown away.
+#
 # While it runs, the QEMU monitor keeps moving the mouse and pressing Scroll
 # Lock (nothing else looks at it) for tests/kernel/input.
 #
@@ -81,7 +84,7 @@ while [ $boot -le "$BOOTS" ]; do
     # shellcheck disable=SC2086
     input_events 2>/dev/null | exec qemu-system-x86_64 -monitor stdio -cpu qemu64,+rdrand -display none -vga "$VGA" -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-        -drive id=disk,file="$IMG",format=raw,if=none $disk -m 512M \
+        -drive id=disk,file="$IMG",format=raw,if=none,cache=unsafe $disk -m 512M \
         -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 $usb > /dev/null &
     qpid=$!
     elapsed=0

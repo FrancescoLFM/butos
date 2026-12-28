@@ -3,6 +3,7 @@
 
 #include <features.h>
 #include <sys/types.h>
+#include <stdint.h>
 #include <butos/fcntl.h>
 
 __BEGIN_DECLS
@@ -136,7 +137,7 @@ size_t  confstr(int, char *, size_t);
 int     getpagesize(void);
 int     getdtablesize(void);
 int     brk(void *);
-void   *sbrk(__PTRDIFF_TYPE__);
+void   *sbrk(intptr_t);
 int     nice(int);
 int     getopt(int, char *const [], const char *);
 char   *getpass(const char *);
