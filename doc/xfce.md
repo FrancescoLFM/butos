@@ -27,7 +27,7 @@ what butos itself takes, GLib with its tools, `pkg-config`, gettext, `xmllint` a
 |---|---|
 | web | NetSurf 3.11: HTML and CSS, HTTPS (OpenSSL), hardly any JavaScript |
 | mail | Sylpheed 3.7: POP3, IMAP, SMTP, news, with TLS |
-| text | Mousepad 0.4, with syntax highlighting |
+| text | Mousepad 0.4, with syntax highlighting; Texted (`gtexted`, `doc/shell.md`), the editor of butos, for C, shell and assembly |
 | images | Ristretto 0.8; `tumbler` makes the thumbnails for it and for Thunar |
 | archives | Xarchiver 0.5, also in the menu of Thunar: `tar`, `gzip`, `bzip2`, no zip |
 | calendar | Orage 4.12 |
@@ -64,7 +64,29 @@ takes others. The names of days and months are in the libc
 
 `startxfce4` is `startx` with `/etc/xdg/xfce4/xinitrc` as its session, which runs
 `xfce4-session` with a D-Bus daemon of its own. The recipe `ports/recipes/xfce` has nothing but
-the settings: theme Clearlooks, GNOME icons, the panels, the programs for each type of file.
+the settings: theme Butos, GNOME icons, the panels, the programs for each type of file.
+
+## Colors
+
+The theme is "Butos": dark, with the colors of the mascot. `ports/recipes/butos-theme/theme.py` has the palette and writes
+from it all that is colored:
+
+| what | file |
+| --- | --- |
+| GTK 2 programs | `/usr/share/themes/Butos/gtk-2.0/gtkrc`: Clearlooks with other colors |
+| borders of the windows | `/usr/share/themes/Butos/xfwm4/` |
+| notifications | `/usr/share/themes/Butos/xfce-notify-4.0/gtkrc` |
+| source code in Mousepad | `/usr/share/gtksourceview-2.0/styles/butos.xml` |
+| terminal | `/etc/xdg/xfce4/terminal/terminalrc` |
+
+Source code has the same colors in `gtexted`, in Mousepad and in `texted` inside a terminal. `gtexted` keeps its own copy
+of them (`userland/texted/gtk/gtexted.c`), with a second set for light themes: it looks at the background and
+follows a change of theme while it runs. After changing a color, change it there too, then
+`make xfce`.
+
+The wallpaper is drawn by `art/wallpaper.py`. These are defaults: "Settings", "Appearance" and "Window Manager" still
+have Clearlooks and the others, and what a user chooses goes in `~/.config`. Pages in NetSurf keep the colors of their
+authors.
 
 What the desktop asked of the system, besides the X server:
 

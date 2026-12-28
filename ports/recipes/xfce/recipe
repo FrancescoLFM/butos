@@ -2,8 +2,8 @@
 version=4.12
 deps="xorg-server xkeyboard-config font-alias xinit xauth setxkbmap xsetroot xrdb xterm
     xfwm4 xfce4-panel xfdesktop thunar xfce4-settings xfce4-session xfce4-appfinder xfce4-terminal
-    gtk-engines gnome-icon-theme shared-mime-info dejavu-fonts dbus
-    netsurf sylpheed mousepad ristretto tumbler xscreensaver orage galculator
+    gtk-engines butos-theme gnome-icon-theme shared-mime-info dejavu-fonts dbus
+    netsurf sylpheed gtexted mousepad ristretto tumbler xscreensaver orage galculator
     xarchiver thunar-archive-plugin tar gzip bzip2 xfce4-taskmanager xfce4-screenshooter xfce4-dict xfce4-notifyd
     xfce4-clipman-plugin xfce4-notes-plugin xfce4-places-plugin xfce4-systemload-plugin xfce4-cpugraph-plugin
     xfce4-netload-plugin xfce4-genmon-plugin xfce4-timer-plugin xfce4-fsguard-plugin"
@@ -19,6 +19,9 @@ install() {
         END { print "[MIME Cache]"; for (t in of) print t "=" of[t] | "sort" }' \
         "$IMAGE"/usr/share/applications/*.desktop > "$PKG/usr/share/applications/mimeinfo.cache"
     mkdir -p "$PKG/usr/share/glib-2.0/schemas"
+    # Mousepad with the colors of the theme
+    printf '[org.xfce.mousepad.preferences.view]\ncolor-scheme="butos"\nshow-line-numbers=true\n' \
+        > "$IMAGE/usr/share/glib-2.0/schemas/butos.gschema.override"
     glib-compile-schemas --targetdir="$PKG/usr/share/glib-2.0/schemas" "$IMAGE/usr/share/glib-2.0/schemas"
     # Caches that otherwise every program makes again for itself
     gtk-update-icon-cache -q -t --index-only "$IMAGE/usr/share/icons/hicolor"
