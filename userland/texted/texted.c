@@ -9,7 +9,8 @@
  * Ctrl+S save, Ctrl+W save as, Ctrl+O open, Ctrl+Q quit,
  * Ctrl+F find, Ctrl+N find next, Ctrl+G go to line,
  * Ctrl+K cut line (repeat to cut more), Ctrl+U paste,
- * Ctrl+L toggle line numbers, Ctrl+R redraw.
+ * Ctrl+L toggle line numbers, Ctrl+Y language of the colors, Ctrl+R redraw,
+ * Ctrl+T a shell in the lower half of the screen, and back to the text.
  *
  * The file is kept as an array of lines; tabs in the file are kept and shown
  * expanded to TAB_STOP columns. The screen is redrawn into one buffer and
@@ -18,6 +19,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -26,6 +28,9 @@
 #include <termios.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+
+#include "syntax.h"
+#include "term.h"
 
 #define TAB_STOP    8
 #define INDENT      4       /* spaces inserted by Tab */
@@ -41,6 +46,7 @@ enum key {
 struct line {
     char *s;
     int len, cap;
+    struct hl_state hl;     /* at its end, if it is one of the first E.colored lines */
 };
 
 struct editor {
@@ -58,6 +64,12 @@ struct editor {
     int last_was_cut;
     char *query;            /* last search */
     int utf_pending;        /* bytes still due of the UTF-8 character being typed */
+    enum hl_lang lang;
+    int lang_chosen;        /* by the user: not to be guessed */
+    int colored;            /* lines that haven't changed since the colors were computed */
+    struct term *term;      /* below the text, or NULL */
+    int term_rows;
+    int term_focus;         /* the keys are for it */
 };
 
 static struct editor E;
@@ -69,6 +81,7 @@ static struct editor E;
 #define IS_CONT(c)  (((unsigned char) (c) & 0xC0) == 0x80)
 static struct termios orig_tios;
 static int raw_on;
+static volatile sig_atomic_t resized;
 
 /* ------------------------------------------------------------------ memory */
 
@@ -107,8 +120,16 @@ static void line_set(struct line *l, const char *s, int n)
     l->s[n] = '\0';
 }
 
+/* The colors have to be computed again from line at on */
+static void buf_changed(int at)
+{
+    if (at < E.colored)
+        E.colored = at;
+}
+
 static void buf_insert_line(int at, const char *s, int n)
 {
+    buf_changed(at);
     if (E.nlines == E.cap) {
         E.cap = E.cap ? E.cap * 2 : 64;
         E.lines = xrealloc(E.lines, E.cap * sizeof(*E.lines));
@@ -121,6 +142,7 @@ static void buf_insert_line(int at, const char *s, int n)
 
 static void buf_delete_line(int at)
 {
+    buf_changed(at);
     free(E.lines[at].s);
     memmove(&E.lines[at], &E.lines[at + 1], (E.nlines - at - 1) * sizeof(*E.lines));
     E.nlines--;
@@ -132,6 +154,7 @@ static void buf_clear(void)
         buf_delete_line(E.nlines - 1);
     E.cx = E.cy = E.rowoff = E.coloff = 0;
     E.dirty = 0;
+    E.colored = 0;
 }
 
 /* Inserts c at the cursor */
@@ -146,6 +169,7 @@ static void ed_insert_char(int c)
     memmove(l->s + E.cx + 1, l->s + E.cx, l->len - E.cx + 1);
     l->s[E.cx++] = (char) c;
     l->len++;
+    buf_changed(E.cy);
     E.dirty = 1;
 }
 
@@ -161,6 +185,7 @@ static void ed_newline(void)
         l = &E.lines[E.cy];
         l->len = E.cx;
         l->s[l->len] = '\0';
+        buf_changed(E.cy);
     }
     E.cy++;
     E.cx = 0;
@@ -199,6 +224,7 @@ static void ed_delete_back(void)
     } else {
         return;
     }
+    buf_changed(E.cy);
     E.dirty = 1;
 }
 
@@ -374,8 +400,12 @@ static void window_size(void)
         rows = ws.ws_row;
         cols = ws.ws_col;
     }
-    E.rows = rows - 2;      /* status bar + message line */
+    rows -= 2;              /* status bar + message line */
+    E.term_rows = E.term ? rows / 2 : 0;
+    E.rows = rows - E.term_rows;
     E.cols = cols;
+    if (E.term)
+        term_resize(E.term, E.term_rows, E.cols);
 }
 
 /* Reads one byte with a short timeout; -1 if none */
@@ -395,16 +425,64 @@ static int read_byte_timeout(void)
     return n == 1 ? c : -1;
 }
 
+static void set_msg(const char *fmt, ...);
+static void refresh(void);
+static void cmd_close_terminal(void);
+
+/*
+ * Waits for a key, and meanwhile keeps the terminal up to date. Returns 0 if it
+ * was closed: the key may not be there yet.
+ */
+static int wait_key(void)
+{
+    for (;;) {
+        struct pollfd p[2] = { { STDIN_FILENO, POLLIN, 0 }, { E.term ? term_fd(E.term) : -1, POLLIN, 0 } };
+        int n;
+
+        if (resized) {
+            resized = 0;
+            window_size();
+            write(STDOUT_FILENO, "\x1b[2J", 4);
+            refresh();
+        }
+        n = poll(p, E.term ? 2 : 1, E.term ? 1000 : -1);
+        if (n < 0 && errno != EINTR && errno != EAGAIN)
+            die("texted: poll");
+        if (n > 0 && E.term && p[1].revents) {
+            if (!term_read(E.term)) {
+                cmd_close_terminal();
+                refresh();
+                return 0;
+            }
+            if (E.utf_pending == 0)
+                refresh();
+        } else if (n == 0 && E.term && term_ended(E.term)) {
+            cmd_close_terminal();
+            refresh();
+            return 0;
+        }
+        if (n > 0 && p[0].revents)
+            return 1;
+    }
+}
+
 static int read_key(void)
 {
     unsigned char c;
     int a, b, d;
     ssize_t n;
 
-    while ((n = read(STDIN_FILENO, &c, 1)) != 1) {
+    do {
+        while (!wait_key())
+            ;
+        n = read(STDIN_FILENO, &c, 1);
+        if (n == 0) {               /* the terminal is gone */
+            raw_off();
+            exit(1);
+        }
         if (n < 0 && errno != EINTR && errno != EAGAIN)
             die("texted: read");
-    }
+    } while (n != 1);
     if (c != 0x1b)
         return c == 8 ? KEY_BS : c;
     if ((a = read_byte_timeout()) < 0)
@@ -555,10 +633,36 @@ static void scroll(void)
         E.coloff = rx - tc + 1;
 }
 
+/* The colors of the first n lines, as far as the lines after them need */
+static void color_upto(int n)
+{
+    if (E.colored == 0 && !E.lang_chosen)
+        E.lang = hl_detect(E.filename, E.nlines ? E.lines[0].s : "", E.nlines ? E.lines[0].len : 0);
+    for (; E.colored < n && E.colored < E.nlines; E.colored++) {
+        struct line *l = &E.lines[E.colored];
+        struct hl_state st = { 0, 0 };
+
+        l->hl = hl_line(E.lang, E.colored ? l[-1].hl : st, l->s, l->len, NULL);
+    }
+}
+
+/*
+ * Names of the 16 of every terminal: the terminals of the desktop have for these the
+ * colors of gtexted (ports/recipes/butos-theme/theme.py)
+ */
+static const char *colors[HL_CLASSES] = {
+    [HL_NORMAL] = "\x1b[0m", [HL_COMMENT] = "\x1b[0;90m", [HL_STRING] = "\x1b[0;32m",
+    [HL_NUMBER] = "\x1b[0;95m", [HL_KEYWORD] = "\x1b[0;91m", [HL_TYPE] = "\x1b[0;33m",
+    [HL_PREPROC] = "\x1b[0;35m", [HL_NAME] = "\x1b[0;36m", [HL_LABEL] = "\x1b[0;1m",
+};
+
 static void draw_rows(struct abuf *ab)
 {
     int gw = gutter_width(), tc = text_cols();
+    unsigned char *cls = NULL;
     char num[32];
+
+    color_upto(E.rowoff + E.rows);
 
     for (int y = 0; y < E.rows; y++) {
         int i = y + E.rowoff;
@@ -574,8 +678,11 @@ static void draw_rows(struct abuf *ab)
             ab_puts(ab, "~");
         } else {
             struct line *l = &E.lines[i];
-            int rx = 0, shown = 0, emit = 0;
+            int rx = 0, shown = 0, emit = 0, color = HL_NORMAL;
+            struct hl_state st = { 0, 0 };
 
+            cls = xrealloc(cls, l->len);
+            hl_line(E.lang, i ? l[-1].hl : st, l->s, l->len, cls);
             for (int j = 0; j < l->len && (shown < tc || emit); j++) {
                 unsigned char c = (unsigned char) l->s[j];
                 int w = c == '\t' ? TAB_STOP - rx % TAB_STOP : 1;
@@ -591,6 +698,10 @@ static void draw_rows(struct abuf *ab)
                     break;
                 if (c >= 0x80 && rx >= E.coloff)
                     emit = 1;
+                if (cls[j] != color && rx + w > E.coloff) {
+                    color = cls[j];
+                    ab_puts(ab, colors[color]);
+                }
 
                 for (int k = 0; k < w && shown < tc; k++, rx++) {
                     if (rx < E.coloff)
@@ -600,32 +711,37 @@ static void draw_rows(struct abuf *ab)
                     } else if (c < 32 || c == 127) {
                         char ctl[12];
 
-                        snprintf(ctl, sizeof(ctl), "\x1b[7m%c\x1b[0m", c == 127 ? '?' : c + '@');
+                        snprintf(ctl, sizeof(ctl), "\x1b[7m%c", c == 127 ? '?' : c + '@');
                         ab_puts(ab, ctl);
+                        ab_puts(ab, colors[color]);
                     } else {
                         ab_add(ab, (char *) &c, 1);
                     }
                     shown++;
                 }
             }
+            if (color != HL_NORMAL)
+                ab_puts(ab, colors[HL_NORMAL]);
         }
         ab_puts(ab, "\x1b[K\r\n");
     }
+    free(cls);
 }
 
 static void draw_status(struct abuf *ab)
 {
-    char left[128], right[64];
+    char left[128], right[80];
     int ll, rl;
 
     snprintf(left, sizeof(left), " %.60s%s - %d lines", E.filename ? E.filename : "[No name]",
              E.dirty ? " [modified]" : "", E.nlines);
-    snprintf(right, sizeof(right), "Ln %d, Col %d ",
-             E.cy + 1, E.cy < E.nlines ? col_of(&E.lines[E.cy], E.cx) + 1 : 1);
+    snprintf(right, sizeof(right), "%s  Ln %d, Col %d ",
+             hl_lang_name(E.lang), E.cy + 1, E.cy < E.nlines ? col_of(&E.lines[E.cy], E.cx) + 1 : 1);
     ll = (int) strlen(left);
     rl = (int) strlen(right);
-    if (ll > E.cols)
-        ll = E.cols;
+    /* The position is always there, unless it's all there is room for */
+    if (ll > E.cols - rl)
+        ll = E.cols > rl ? E.cols - rl : 0;
     ab_puts(ab, "\x1b[7m");
     ab_add(ab, left, ll);
     for (int i = ll; i < E.cols; i++) {
@@ -636,6 +752,23 @@ static void draw_status(struct abuf *ab)
         ab_add(ab, " ", 1);
     }
     ab_puts(ab, "\x1b[0m\r\n");
+}
+
+static void add_term(void *ab, const char *s, int n)
+{
+    ab_add(ab, s, n);
+}
+
+static void draw_terminal(struct abuf *ab)
+{
+    for (int y = 0; y < E.term_rows; y++) {
+        term_draw(E.term, y, add_term, ab);
+        ab_puts(ab, "\r\n");
+    }
+}
+
+static void draw_message(struct abuf *ab)
+{
     ab_add(ab, E.msg, (int) strlen(E.msg) < E.cols ? (int) strlen(E.msg) : E.cols);
     ab_puts(ab, "\x1b[K");
 }
@@ -643,17 +776,23 @@ static void draw_status(struct abuf *ab)
 static void refresh(void)
 {
     struct abuf ab = { NULL, 0, 0 };
-    char pos[32];
-    int rx;
+    char pos[48];
+    int rx, row, col;
 
     scroll();
     ab_puts(&ab, "\x1b[?25l\x1b[H");
     draw_rows(&ab);
     draw_status(&ab);
+    draw_terminal(&ab);
+    draw_message(&ab);
     rx = E.cy < E.nlines ? col_of(&E.lines[E.cy], E.cx) : 0;
-    snprintf(pos, sizeof(pos), "\x1b[%d;%dH", E.cy - E.rowoff + 1, rx - E.coloff + gutter_width() + 1);
+    snprintf(pos, sizeof(pos), "\x1b[%d;%dH\x1b[?25h", E.cy - E.rowoff + 1, rx - E.coloff + gutter_width() + 1);
+    if (E.term_focus) {
+        pos[0] = '\0';
+        if (term_cursor(E.term, &row, &col))
+            snprintf(pos, sizeof(pos), "\x1b[%d;%dH\x1b[?25h", E.rows + 2 + row, col + 1);
+    }
     ab_puts(&ab, pos);
-    ab_puts(&ab, "\x1b[?25h");
     write(STDOUT_FILENO, ab.b, ab.len);
     free(ab.b);
 }
@@ -741,6 +880,7 @@ static void cmd_save_as(void)
     }
     free(E.filename);
     E.filename = name;
+    buf_changed(0);         /* another name, maybe another language */
     cmd_save();
 }
 
@@ -780,6 +920,22 @@ static void cmd_open(void)
         set_msg("%s: %d lines", name, E.nlines);
     free(E.filename);
     E.filename = name;
+    E.lang_chosen = 0;
+    buf_changed(0);
+}
+
+/* The next language; after the last one, that of the file */
+static void cmd_language(void)
+{
+    if (!E.lang_chosen) {
+        E.lang_chosen = 1;
+        E.lang = LANG_NONE;
+    } else if (++E.lang == LANG_COUNT) {
+        E.lang_chosen = 0;
+    }
+    buf_changed(0);
+    color_upto(0);
+    set_msg("Colors: %s%s", hl_lang_name(E.lang), E.lang_chosen ? "" : " (automatic)");
 }
 
 /* Searches from the position after (cy, cx) in direction dir; moves the cursor */
@@ -894,6 +1050,71 @@ static void cmd_goto(void)
     E.rowoff = E.cy > E.rows / 2 ? E.cy - E.rows / 2 : 0;
 }
 
+#define HELP "^S save ^Q quit ^O open ^F find ^G goto ^K cut ^U paste ^T terminal ^Y colors"
+
+/* Opens the terminal, in the directory of the file, or gives it the keys */
+static void cmd_terminal(void)
+{
+    if (E.term == NULL) {
+        char *dir = E.filename ? xstrdup(E.filename) : NULL, *slash = dir ? strrchr(dir, '/') : NULL;
+
+        if (E.rows < 4) {
+            free(dir);
+            set_msg("The screen is too small for a terminal");
+            return;
+        }
+        if (slash != NULL)
+            slash[slash == dir ? 1 : 0] = '\0';
+        E.term = term_open(E.rows / 2, E.cols, slash ? dir : NULL);
+        free(dir);
+        if (E.term == NULL) {
+            set_msg("Can't open a terminal: %s", strerror(errno));
+            return;
+        }
+        window_size();
+    }
+    E.term_focus = 1;
+    set_msg("Terminal: ^T goes back to the text, \"exit\" closes it");
+}
+
+static void cmd_close_terminal(void)
+{
+    term_close(E.term);
+    E.term = NULL;
+    if (E.term_focus)
+        set_msg(HELP);
+    E.term_focus = 0;
+    window_size();
+}
+
+/* What is typed goes to the terminal as it is, up to Ctrl+T */
+static void terminal_keys(void)
+{
+    struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
+    char buf[256];
+    int n = 0;
+
+    if (!wait_key())
+        return;
+    do {
+        ssize_t r = read(STDIN_FILENO, &buf[n], 1);
+
+        if (r == 0) {
+            raw_off();
+            exit(1);
+        }
+        if (r < 0)
+            break;
+        if (buf[n] == CTRL('t')) {
+            E.term_focus = 0;
+            set_msg(HELP);
+            break;
+        }
+        n++;
+    } while (n < (int) sizeof(buf) && poll(&p, 1, 0) > 0);
+    term_send(E.term, buf, n);
+}
+
 static void move_cursor(int key)
 {
     struct line *l = E.cy < E.nlines ? &E.lines[E.cy] : NULL;
@@ -997,6 +1218,12 @@ static int process_key(void)
         break;
     case CTRL('l'):
         E.numbers = !E.numbers;
+        break;
+    case CTRL('t'):
+        cmd_terminal();
+        break;
+    case CTRL('y'):
+        cmd_language();
         break;
     case CTRL('r'):
         window_size();
@@ -1141,6 +1368,34 @@ static int self_test(void)
     CHECK(find_from("two", -1) && E.cy == 1 && E.cx == 6);
     CHECK(!find_from("nothere", 1));
 
+    failures += term_self_test();
+
+    /* colors: what a change leaves to compute again, and what comes out of it */
+    failures += hl_self_test();
+    buf_clear();
+    free(E.filename);
+    E.filename = xstrdup("a.c");
+    type("int a; /*\nint b;\nint c;");
+    color_upto(2);
+    CHECK(E.lang == LANG_C && E.colored == 2 && E.lines[1].hl.mode != 0);
+    color_upto(100);
+    CHECK(E.colored == 3 && E.lines[2].hl.mode != 0);
+    E.cy = 1;
+    E.cx = 0;
+    type("*/");
+    CHECK(E.colored == 1);
+    color_upto(100);
+    CHECK(E.colored == 3 && E.lines[0].hl.mode != 0 && E.lines[1].hl.mode == 0 && E.lines[2].hl.mode == 0);
+    E.cx = 0;
+    ed_delete_back();
+    CHECK(E.colored == 0 && E.nlines == 2);
+    free(E.filename);
+    E.filename = NULL;
+    buf_clear();
+    type("#!/bin/sh");
+    color_upto(1);
+    CHECK(E.lang == LANG_SH);
+
     /* thousands of lines, save and reload */
     buf_clear();
     for (int i = 0; i < 5000; i++) {
@@ -1177,7 +1432,7 @@ static int self_test(void)
 static void on_winch(int sig)
 {
     (void) sig;
-    window_size();
+    resized = 1;
 }
 
 int main(int argc, char **argv)
@@ -1187,7 +1442,9 @@ int main(int argc, char **argv)
     if (argc > 1 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
         printf("usage: %s [file]\n"
                "  ^S save  ^W save as  ^O open  ^Q quit  ^F find  ^N next  ^G go to line\n"
-               "  ^K cut line  ^U paste  ^L line numbers  ^A/^E line start/end\n", argv[0]);
+               "  ^K cut line  ^U paste  ^L line numbers  ^A/^E line start/end\n"
+               "  ^T terminal, and back to the text (\"exit\" closes it)\n"
+               "  ^Y language of the colors (C, shell, assembly; from the name of the file)\n", argv[0]);
         return 0;
     }
     if (argc > 2) {
@@ -1205,15 +1462,26 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+    /* On the console of butos (init says it's a vt100) that gray is too dark */
+    if (getenv("TERM") == NULL || strcmp(getenv("TERM"), "vt100") == 0) {
+        colors[HL_COMMENT] = "\x1b[0;36m";
+        colors[HL_NAME] = "\x1b[0;96m";
+    }
     window_size();
     signal(SIGWINCH, on_winch);
     raw_enable();
-    set_msg("^S save  ^Q quit  ^F find  ^G goto  ^K cut  ^U paste  ^L numbers  ^O open  ^W save as");
+    set_msg(HELP);
     write(STDOUT_FILENO, "\x1b[2J", 4);
-    do
+    for (int go_on = 1; go_on;) {
         if (E.utf_pending == 0)
             refresh();
-    while (process_key());
+        if (E.term_focus)
+            terminal_keys();
+        else
+            go_on = process_key();
+    }
+    if (E.term)
+        term_close(E.term);
     raw_off();
     screen_reset();
     return 0;
