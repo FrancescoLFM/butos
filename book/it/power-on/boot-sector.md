@@ -52,6 +52,8 @@ ROOT_LBA        = $(shell echo $$(( $(KERNEL_LBA) + $(KERNEL_SECTORS) )))
 
 È anche il motivo per cui la partizione radice non sta a una posizione tonda.
 
+Prima di andarsene, il loader chiede al BIOS altre due cose che solo il BIOS può dare: la *mappa della memoria*, cioè l'elenco di quali indirizzi sono RAM e quali sono occupati, e la *linea A20*. La seconda è una vecchia storia: per restare compatibili con i programmi del 1981, i PC possono partire con il bit 20 di ogni indirizzo bloccato a zero, così che il secondo megabyte sembri il primo. Un kernel copiato a 1 MiB finirebbe sopra la tabella degli interrupt.
+
 ## Il limite dei 20 bit
 
 In questa modalità un indirizzo è fatto di due numeri a 16 bit, un *segmento* e un *offset*: `segmento × 16 + offset`. Il massimo raggiungibile è circa 1 MiB, e i 384 KiB più in alto sono della memoria video e del BIOS. Il kernel vuole stare a 1 MiB, dove comincia la memoria libera, ma il BIOS lì non può scrivere.
@@ -69,7 +71,7 @@ od -A d -t x1 -j 446 -N 32 /dev/hda
 cat /proc/partitions
 ```
 
-In ogni riga il quinto byte è il tipo (`83` è un file system Linux) e gli ultimi otto sono il primo settore e la lunghezza, a partire dal byte meno significativo. Confronta la seconda riga con `hda2`.
+In ogni riga il quinto byte è il tipo (`83` è un file system Linux) e gli ultimi otto sono il primo settore e la lunghezza, a partire dal byte meno significativo. Confronta la seconda riga con `hda2`. Se sei partito da una chiavetta USB, il disco è `sda`.
 
 ## Sorgenti
 

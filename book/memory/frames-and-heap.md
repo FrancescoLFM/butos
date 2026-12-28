@@ -1,6 +1,6 @@
 # Page frames and the kernel heap
 
-The kernel knows from the hardware how much memory there is. It has to remember which parts of it are taken. There are two customers with different needs: the paging hardware, which wants whole pages of 4 KiB, and the kernel's own code, which wants 40 bytes for a structure. So there are two allocators, the second on top of the first.
+The kernel knows from the BIOS how much memory there is, and where: a real machine has holes in it (`src/mm/memmap.c`). It has to remember which parts of it are taken. There are two customers with different needs: the paging hardware, which wants whole pages of 4 KiB, and the kernel's own code, which wants 40 bytes for a structure. So there are two allocators, the second on top of the first.
 
 ## Frames
 

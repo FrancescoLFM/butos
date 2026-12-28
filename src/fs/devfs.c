@@ -71,9 +71,12 @@ static void input_node(struct dev_node *dir, const char *name, enum dev_kind kin
     n->dir = dir;
 }
 
-/* Input devices come and go */
+/* Input devices and disks come and go */
 static int node_exists(const struct dev_node *n)
 {
+    if (n->kind == DEV_BLOCK)
+        return n->blk->present;
+
     return n->kind != DEV_INPUT || input_exists((int) (n->rdev & 0xFF) - 64);
 }
 
@@ -104,7 +107,7 @@ static void build_nodes(void)
         ksnprintf(name, sizeof(name), "event%d", i);
         input_node(dir, name, DEV_INPUT, 64 + (uint32_t) i);
     }
-    for (int i = 0; i < blk_count(); i++) {
+    for (int i = 0; i < BLK_MAX; i++) {
         struct blk_device *b = blk_at(i);
 
         add_node(b->name, DEV_BLOCK, S_IFBLK | 0600, b->rdev, NULL, b);
@@ -185,6 +188,7 @@ static ssize_t blk_transfer(struct file *f, uint8_t *buf, size_t n, off_t *pos, 
     uint64_t size = (uint64_t) b->sectors * BLK_SECTOR;
     uint8_t *sector;
     size_t done = 0;
+    int failed = 0;
 
     if (*pos < 0)
         return -EINVAL;
@@ -196,10 +200,17 @@ static ssize_t blk_transfer(struct file *f, uint8_t *buf, size_t n, off_t *pos, 
     if (sector == NULL)
         return -ENOMEM;
     while (done < n) {
-        uint32_t p = (uint32_t) *pos + (uint32_t) done;
-        uint32_t lba = p / BLK_SECTOR, in = p % BLK_SECTOR;
-        size_t chunk = MIN(n - done, (size_t) (BLK_SECTOR - in));
+        uint64_t p = (uint64_t) *pos + done;
+        uint32_t lba = (uint32_t) (p / BLK_SECTOR), in = (uint32_t) (p % BLK_SECTOR);
+        size_t chunk = MIN(n - done, (size_t) (BLK_SECTOR - in)), whole = (n - done) / BLK_SECTOR;
 
+        /* As many as possible with one command. If that fails, one at a time up to the bad one */
+        if (!failed && in == 0 && whole > 1 && ((uintptr_t) (buf + done) & 3) == 0) {
+            failed = write ? blk_write(b, lba, whole, buf + done) : blk_read(b, lba, whole, buf + done);
+            if (!failed)
+                done += whole * BLK_SECTOR;
+            continue;
+        }
         if (in != 0 || chunk != BLK_SECTOR || !write) {
             if (blk_read(b, lba, 1, sector))
                 break;
@@ -237,8 +248,19 @@ static int blkdev_ioctl(struct file *f, unsigned long request, unsigned long arg
     return -ENOTTY;
 }
 
+static int blkdev_fsync(struct file *f)
+{
+    return blk_flush(f->priv);
+}
+
+static void blkdev_close(struct file *f)
+{
+    ((struct blk_device *) f->priv)->opens--;
+}
+
 static const struct file_ops blk_ops = {
     .read = blkdev_read, .write = blkdev_write, .ioctl = blkdev_ioctl, .poll = dev_poll,
+    .fsync = blkdev_fsync, .close = blkdev_close,
     .stat = vnode_file_stat,
 };
 
@@ -429,8 +451,11 @@ static int devfs_open(struct vnode *vp, struct file *f)
     case DEV_MOUSE:
         return input_open_dev(&input_mouse, f);
     case DEV_BLOCK:
+        if (!n->blk->present)
+            return -ENXIO;
         f->ops = &blk_ops;
         f->priv = n->blk;
+        n->blk->opens++;
         return 0;
     default:
         return -ENXIO;

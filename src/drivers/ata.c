@@ -33,6 +33,8 @@ struct prd {
  */
 #define DMA_POLLS       20000000
 #define DMA_POLLS_PROBE 3000000
+/* The same for everything else: a disk that was asleep takes seconds */
+#define PIO_POLLS       20000000
 
 static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t direction, uint8_t sector_n, uint32_t lba, uint8_t *buff,
                                        uint32_t polls);
@@ -199,6 +201,11 @@ ata_status ata_drive_identify(struct ata_drive *drive_ptr)
     /* Nobody drives the bus: there is no channel at these ports */
     if (ata_read(drive_ptr, ATA_REG_STATUS) == 0xFF)
         return ATA_NOT_FOUND;
+    /* Registers that don't keep what is written: nor is there a drive */
+    ata_write(drive_ptr, ATA_REG_LBA0, 0x55);
+    ata_write(drive_ptr, ATA_REG_LBA1, 0xAA);
+    if (ata_read(drive_ptr, ATA_REG_LBA0) != 0x55 || ata_read(drive_ptr, ATA_REG_LBA1) != 0xAA)
+        return ATA_NOT_FOUND;
     ata_write(drive_ptr, ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
     ata_drive_delay(drive_ptr);
     if (ata_read(drive_ptr, ATA_REG_STATUS) == LOW) {
@@ -243,6 +250,8 @@ static void ata_setup(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lb
     else
         ata_write(drive_ptr, ATA_REG_HDDEVSEL, SETUP_HDDSEL_PIO(LOW, lba, drive_ptr->drive_n));
 
+    /* The other drive of the channel may have been the current one */
+    ata_drive_delay(drive_ptr);
     ata_write(drive_ptr, ATA_REG_LBA0, LBA_LOW(lba));
     ata_write(drive_ptr, ATA_REG_LBA1, LBA_MID(lba));
     ata_write(drive_ptr, ATA_REG_LBA2, LBA_HIGH(lba));
@@ -252,7 +261,7 @@ static void ata_setup(struct ata_drive *drive_ptr, uint8_t sector_n, uint32_t lb
 static void ata_flush(struct ata_drive *drive_ptr)
 {
     ata_write(drive_ptr, ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
-    while (ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_BSY);
+    for (uint32_t i = 0; i < PIO_POLLS && (ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_BSY); i++);
 }
 
 /*
@@ -295,7 +304,7 @@ static ata_status ata_drive_access_dma(struct ata_drive *drive_ptr, uint8_t dire
         ata_reset(drive_ptr);
         return ATA_SR_ERR;
     }
-    while (ata_read_ctrl(drive_ptr, ATA_REG_ALTSTATUS) & ATA_SR_BSY);
+    for (polls = PIO_POLLS; polls > 0 && (ata_read_ctrl(drive_ptr, ATA_REG_ALTSTATUS) & ATA_SR_BSY); polls--);
     if ((status & BM_ST_ERROR) || (ata_read(drive_ptr, ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DF | ATA_SR_DRQ)))
         return ATA_SR_ERR;
     if (direction == ATA_WRITE)
@@ -447,12 +456,14 @@ void ata_drive_delay(struct ata_drive *drive_ptr)
 
 ata_status ata_drive_wait(struct ata_drive *drive_ptr)
 {
-    ata_status status;
+    for (uint32_t i = 0; i < PIO_POLLS; i++) {
+        uint8_t status = ata_read(drive_ptr, ATA_REG_STATUS);
 
-    while (ata_read(drive_ptr, ATA_REG_STATUS) & ATA_SR_BSY);
-    while (!((status = ata_read(drive_ptr, ATA_REG_STATUS)) & (ATA_SR_DRQ | ATA_SR_ERR | ATA_SR_DF)));
+        if (!(status & ATA_SR_BSY) && (status & (ATA_SR_DRQ | ATA_SR_ERR | ATA_SR_DF)))
+            return status & (ATA_SR_ERR | ATA_SR_DF) ? ATA_SR_ERR : ATA_SUCCESS;
+    }
 
-    return status & (ATA_SR_ERR | ATA_SR_DF) ? ATA_SR_ERR : ATA_SUCCESS;
+    return ATA_SR_ERR;
 }
 
 void ata_drive_fini(struct ata_drive *drive_ptr)

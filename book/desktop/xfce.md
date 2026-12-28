@@ -47,7 +47,7 @@ Not everything here comes from outside. The [editor of the console](../devices/t
 
 ## Is it usable?
 
-On the emulator, on a recent computer: yes, without hurry. If moving windows is slow, turn the compositor off. What is really missing are things that need drivers (sound, USB sticks) or that need a modern browser: a large part of today's web is made of JavaScript.
+On the emulator, on a recent computer: yes, without hurry. If moving windows is slow, turn the compositor off. What is really missing are things that need drivers (sound, wireless) or that need a modern browser: a large part of today's web is made of JavaScript.
 
 And there is the matter of age. GTK 2 and the programs built on it no longer receive corrections. For a system to study it's fine; it isn't the place for your bank account.
 

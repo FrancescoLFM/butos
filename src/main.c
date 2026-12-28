@@ -6,12 +6,14 @@
 #include <arch/pit.h>
 #include <arch/fpu.h>
 #include <arch/panic.h>
+#include <mm/memmap.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
 #include <mm/kheap.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
 #include <net/net.h>
+#include <fs/blk.h>
 #include <fs/vfs.h>
 #include <drivers/console.h>
 #include <drivers/keyboard.h>
@@ -23,6 +25,7 @@
 #include <libs/random.h>
 
 #define INIT_PATH   "/sbin/init"
+#define ROOT_WAIT   30      /* seconds */
 
 extern char __kernel_end[];
 
@@ -37,7 +40,7 @@ void kmain(void)
     serial_init();
     console_init();
 
-    mem = cmos_memory_size();
+    mem = memmap_init();
     vmm_init(mem);
     pmm_init(mem, KERNEL_PHYS_LOAD, virt_to_phys(__kernel_end));
     kheap_init();
@@ -46,7 +49,7 @@ void kmain(void)
     proc_init();
 
     printk("%s %s %s (%s), %u MiB of RAM, %u MiB usable\n", BUTOS_SYSNAME, BUTOS_RELEASE,
-           BUTOS_VERSION, BUTOS_MACHINE, mem >> 20, (unsigned) (pmm_total_frames() >> 8));
+           BUTOS_VERSION, BUTOS_MACHINE, (unsigned) memmap_total(), (unsigned) (pmm_total_frames() >> 8));
 
     pit_init();
     time_init(rtc_read_time());
@@ -57,6 +60,12 @@ void kmain(void)
     usb_init();
     irq_enable();
 
+    blk_init();
+    /* A USB disk takes its time */
+    if (usb_present())
+        sched_wait(blk_root_found, ROOT_WAIT * BUTOS_HZ);
+    if (!blk_root_found())
+        panic("the disk with the root filesystem is not there, or is of a kind without a driver");
     err = vfs_init();
     if (err)
         panic("can't mount the root filesystem (error %d)", -err);

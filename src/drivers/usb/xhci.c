@@ -84,6 +84,7 @@ struct trb {
 #define TRB_CYCLE           BIT(0)
 #define TRB_TOGGLE          BIT(1)          /* of a link */
 #define TRB_ISP             BIT(2)          /* an event for short packets too */
+#define TRB_CHAIN           BIT(4)          /* the next one is of the same transfer */
 #define TRB_IOC             BIT(5)
 #define TRB_IDT             BIT(6)          /* the data is in the TRB */
 #define TRB_TYPE(t)         ((uint32_t) (t) << 10)
@@ -118,6 +119,7 @@ struct erst_entry {
 
 #define ENDPOINTS           31              /* by number * 2 + 1 if IN; 1 is endpoint 0 */
 #define EP0                 1
+#define BULK_TRBS           4               /* none crosses 64 KiB */
 
 /* Of a device */
 struct xdev {
@@ -141,14 +143,27 @@ struct xhci {
     struct xdev **slots;
     int nslots;
 
-    /* Command under way */
-    volatile int command_done;
-    uint32_t command_trb, command_code, command_slot;
-    /* Control transfer under way */
-    volatile int control_done;
-    int control_slot;                       /* 0: none */
-    uint32_t control_data;                  /* address of the TRB with the data, 0 if there is none */
-    uint32_t control_code, control_left;
+    /* Under way: of the thread, and polled */
+    struct {
+        volatile int done;
+        uint32_t trb;                       /* its address, 0: none */
+        uint32_t code, slot;
+    } commands_out[2];
+    struct {
+        volatile int done;
+        int slot;                           /* 0: none */
+        uint32_t data;                      /* address of the TRB with the data, 0 if there is none */
+        uint32_t code, left;
+    } controls[2];
+    struct {
+        volatile int done;
+        int slot, ep;                       /* 0: none */
+        int n;
+        uint32_t trbs[BULK_TRBS];
+        size_t lengths[BULK_TRBS];
+        uint32_t code;
+        size_t transferred;
+    } bulk;
 };
 
 #define XHCI(HC)            ((struct xhci *) (HC))
@@ -206,7 +221,7 @@ static uint32_t ring_put(struct ring *r, uint32_t low, uint32_t high, uint32_t s
         t = &r->trbs[r->at];
         t->low = virt_to_phys(r->trbs);
         t->high = t->status = 0;
-        t->control = TRB_TYPE(TRB_LINK) | TRB_TOGGLE | r->cycle;
+        t->control = TRB_TYPE(TRB_LINK) | TRB_TOGGLE | (control & TRB_CHAIN) | r->cycle;
         r->at = 0;
         r->cycle ^= 1;
     }
@@ -222,24 +237,25 @@ static uint32_t ring_position(const struct ring *r)
 /* ---- commands ---- */
 
 /* 0 or -errno; the slot it was about, or that it was given, in *slot */
-static int command(struct xhci *x, uint32_t low, uint32_t control, int *slot)
+static int command(struct xhci *x, uint32_t low, uint32_t control, int *slot, int polled)
 {
     uint32_t flags = irq_save();
     int r;
 
-    x->command_done = 0;
-    x->command_trb = ring_put(&x->commands, low, 0, 0, control | (slot != NULL ? (uint32_t) *slot << 24 : 0));
+    x->commands_out[polled].done = 0;
+    x->commands_out[polled].trb = ring_put(&x->commands, low, 0, 0, control | (slot != NULL ? (uint32_t) *slot << 24 : 0));
     x->doorbells[0] = 0;
     irq_restore(flags);
-    r = usb_wait(&x->hc, &x->command_done, 2000);
+    r = usb_wait(&x->hc, &x->commands_out[polled].done, 2000, polled);
+    x->commands_out[polled].trb = 0;
     if (r) {
         printk("usb%d: command %u got no answer\n", x->hc.number, TRB_GET_TYPE(control));
         return r;
     }
-    if (x->command_code != CC_SUCCESS)
+    if (x->commands_out[polled].code != CC_SUCCESS)
         return -EIO;
     if (slot != NULL)
-        *slot = (int) x->command_slot;
+        *slot = (int) x->commands_out[polled].slot;
 
     return 0;
 }
@@ -271,7 +287,7 @@ static void put_ep_context(struct xhci *x, struct xdev *d, int ep, unsigned type
 }
 
 /* Tells the controller about what is in the input context; add and drop have a bit for each context */
-static int apply(struct xhci *x, struct xdev *d, int type, uint32_t add, uint32_t drop)
+static int apply(struct xhci *x, struct xdev *d, int type, uint32_t add, uint32_t drop, int polled)
 {
     uint32_t *c = d->input;
     int slot = d->slot;
@@ -281,17 +297,17 @@ static int apply(struct xhci *x, struct xdev *d, int type, uint32_t add, uint32_
     c[1] = add;
     put_slot_context(x, d);
 
-    return command(x, virt_to_phys(d->input), TRB_TYPE(type), &slot);
+    return command(x, virt_to_phys(d->input), TRB_TYPE(type), &slot, polled);
 }
 
 /* After a transfer that failed or that nobody waits for: the endpoint goes on from an empty ring */
-static void restart_ep(struct xhci *x, struct xdev *d, int ep, int halted)
+static void restart_ep(struct xhci *x, struct xdev *d, int ep, int halted, int polled)
 {
     int slot = d->slot;
 
-    command(x, 0, TRB_TYPE(halted ? TRB_RESET_EP : TRB_STOP_EP) | (uint32_t) ep << 16, &slot);
+    command(x, 0, TRB_TYPE(halted ? TRB_RESET_EP : TRB_STOP_EP) | (uint32_t) ep << 16, &slot, polled);
     slot = d->slot;
-    command(x, ring_position(&d->rings[ep]), TRB_TYPE(TRB_SET_DEQUEUE) | (uint32_t) ep << 16, &slot);
+    command(x, ring_position(&d->rings[ep]), TRB_TYPE(TRB_SET_DEQUEUE) | (uint32_t) ep << 16, &slot, polled);
 }
 
 /* ---- ports ---- */
@@ -347,7 +363,7 @@ static void xhci_release(struct usb_dev *dev)
         return;
     if (d->slot != 0) {
         slot = d->slot;
-        command(x, 0, TRB_TYPE(TRB_DISABLE_SLOT), &slot);
+        command(x, 0, TRB_TYPE(TRB_DISABLE_SLOT), &slot, 0);
         x->slots[d->slot] = NULL;
         x->dcbaa[2 * d->slot] = 0;
     }
@@ -380,7 +396,7 @@ static int xhci_set_address(struct usb_dev *dev)
         pmm_free(input_page);
     if (d == NULL || d->context == NULL || d->input == NULL || ring_alloc(&d->rings[EP0]))
         return -ENOMEM;
-    r = command(x, 0, TRB_TYPE(TRB_ENABLE_SLOT), &d->slot);
+    r = command(x, 0, TRB_TYPE(TRB_ENABLE_SLOT), &d->slot, 0);
     if (r || d->slot <= 0 || d->slot > x->nslots) {
         d->slot = 0;
         return r ? r : -EIO;
@@ -395,7 +411,7 @@ static int xhci_set_address(struct usb_dev *dev)
         d->slot_flags[2] = (uint32_t) ((struct xdev *) dev->tt_hub->hcpriv)->slot | (uint32_t) dev->tt_port << 8;
     put_ep_context(x, d, EP0, 4, dev->mps0, 0);
 
-    return apply(x, d, TRB_ADDRESS, BIT(0) | BIT(EP0), 0);
+    return apply(x, d, TRB_ADDRESS, BIT(0) | BIT(EP0), 0, 0);
 }
 
 static int xhci_set_mps0(struct usb_dev *dev)
@@ -405,7 +421,7 @@ static int xhci_set_mps0(struct usb_dev *dev)
 
     put_ep_context(x, d, EP0, 4, dev->mps0, 0);
 
-    return apply(x, d, TRB_EVALUATE, BIT(EP0), 0);
+    return apply(x, d, TRB_EVALUATE, BIT(EP0), 0, 0);
 }
 
 static int xhci_set_hub(struct usb_dev *dev, int nports, int think_time)
@@ -417,7 +433,7 @@ static int xhci_set_hub(struct usb_dev *dev, int nports, int think_time)
     if (dev->speed == USB_HIGH)
         d->slot_flags[2] |= (uint32_t) think_time << 16;
 
-    return apply(XHCI(dev->hc), d, TRB_CONFIGURE, BIT(0), 0);
+    return apply(XHCI(dev->hc), d, TRB_CONFIGURE, BIT(0), 0, 0);
 }
 
 /* ---- transfers ---- */
@@ -427,7 +443,7 @@ static int code_error(uint32_t code)
     return code == CC_STALL ? -EPIPE : -EIO;
 }
 
-static int xhci_control(struct usb_dev *dev, const struct usb_request *req, void *buf)
+static int xhci_control(struct usb_dev *dev, const struct usb_request *req, void *buf, int polled)
 {
     struct xhci *x = XHCI(dev->hc);
     struct xdev *d = dev->hcpriv;
@@ -435,28 +451,130 @@ static int xhci_control(struct usb_dev *dev, const struct usb_request *req, void
     int in = req->type & USB_IN, r;
     uint32_t setup[2], flags;
 
+    if (x->controls[!polled].slot == d->slot)
+        return -EBUSY;
     memcpy(setup, req, sizeof(setup));
     flags = irq_save();
-    x->control_done = 0;
-    x->control_slot = d->slot;
-    x->control_data = x->control_left = 0;
+    x->controls[polled].done = 0;
+    x->controls[polled].slot = d->slot;
+    x->controls[polled].data = x->controls[polled].left = 0;
     ring_put(ring, setup[0], setup[1], sizeof(setup),
              TRB_TYPE(TRB_SETUP) | TRB_IDT | (req->length == 0 ? 0 : in ? 3u << 16 : 2u << 16));
     if (req->length > 0)
-        x->control_data = ring_put(ring, virt_to_phys(buf), 0, req->length,
+        x->controls[polled].data = ring_put(ring, virt_to_phys(buf), 0, req->length,
                                    TRB_TYPE(TRB_DATA) | (in ? TRB_DIR_IN | TRB_ISP : 0));
     ring_put(ring, 0, 0, 0, TRB_TYPE(TRB_STATUS) | TRB_IOC | (in && req->length > 0 ? 0 : TRB_DIR_IN));
     x->doorbells[d->slot] = EP0;
     irq_restore(flags);
 
-    r = usb_wait(&x->hc, &x->control_done, 1000);
-    x->control_slot = 0;
-    if (r || x->control_code != CC_SUCCESS) {
-        restart_ep(x, d, EP0, !r);
-        return r ? r : code_error(x->control_code);
+    r = usb_wait(&x->hc, &x->controls[polled].done, 1000, polled);
+    x->controls[polled].slot = 0;
+    if (r || x->controls[polled].code != CC_SUCCESS) {
+        uint32_t code = x->controls[polled].code;
+
+        restart_ep(x, d, EP0, !r, polled);
+        return r ? r : code_error(code);
     }
 
-    return (int) (req->length - x->control_left);
+    return (int) (req->length - x->controls[polled].left);
+}
+
+static int bulk_ep(const struct usb_bulk *bulk)
+{
+    return (bulk->address & 0x0F) * 2 + (bulk->address & USB_IN ? 1 : 0);
+}
+
+static void put_bulk_context(struct xhci *x, struct xdev *d, const struct usb_bulk *bulk)
+{
+    int ep = bulk_ep(bulk);
+    uint32_t *c = context(x, d->input, 1 + ep);
+
+    put_ep_context(x, d, ep, bulk->address & USB_IN ? 6 : 2, bulk->mps, 0);
+    c[1] |= (uint32_t) bulk->burst << 8;
+    c[4] = 3072;            /* what a transfer has on average, for the calculations of the controller */
+}
+
+static int xhci_bulk_open(struct usb_bulk *bulk)
+{
+    struct xhci *x = XHCI(bulk->dev->hc);
+    struct xdev *d = bulk->dev->hcpriv;
+    int ep = bulk_ep(bulk), before = d->last_ep, r;
+
+    if (ring_alloc(&d->rings[ep]))
+        return -ENOMEM;
+    put_bulk_context(x, d, bulk);
+    d->last_ep = MAX(d->last_ep, ep);
+    r = apply(x, d, TRB_CONFIGURE, BIT(0) | 1u << ep, 0, 0);
+    if (r) {
+        d->last_ep = before;
+        ring_free(&d->rings[ep]);
+    }
+
+    return r;
+}
+
+/* Out and in again: the only way to have it start from the first packet if it hasn't halted */
+static int xhci_bulk_reset(struct usb_bulk *bulk)
+{
+    struct xhci *x = XHCI(bulk->dev->hc);
+    struct xdev *d = bulk->dev->hcpriv;
+    int ep = bulk_ep(bulk);
+
+    put_bulk_context(x, d, bulk);
+
+    return apply(x, d, TRB_CONFIGURE, BIT(0) | 1u << ep, 1u << ep, 1);
+}
+
+static int xhci_bulk(struct usb_bulk *bulk, void *buf, size_t len, unsigned ms)
+{
+    struct xhci *x = XHCI(bulk->dev->hc);
+    struct xdev *d = bulk->dev->hcpriv;
+    int ep = bulk_ep(bulk), in = bulk->address & USB_IN, n = 0, r;
+    uint32_t flags = irq_save(), address = virt_to_phys(buf);
+
+    for (size_t at = 0; at < len; n++) {
+        size_t chunk = MIN(len - at, (size_t) (0x10000 - (address & 0xFFFF))), left = len - at - chunk;
+        uint32_t packets = (uint32_t) MIN((left + bulk->mps - 1) / bulk->mps, (size_t) 31);
+
+        x->bulk.lengths[n] = chunk;
+        x->bulk.trbs[n] = ring_put(&d->rings[ep], address, 0, chunk | packets << 17,
+                                   TRB_TYPE(TRB_NORMAL) | (in ? TRB_ISP : 0) | (left > 0 ? TRB_CHAIN : TRB_IOC));
+        address += chunk;
+        at += chunk;
+    }
+    x->bulk.n = n;
+    x->bulk.done = 0;
+    x->bulk.transferred = 0;
+    x->bulk.slot = d->slot;
+    x->bulk.ep = ep;
+    x->doorbells[d->slot] = (uint32_t) ep;
+    irq_restore(flags);
+
+    r = usb_wait(&x->hc, &x->bulk.done, ms, 1);
+    x->bulk.slot = 0;
+    if (r || (x->bulk.code != CC_SUCCESS && x->bulk.code != CC_SHORT)) {
+        restart_ep(x, d, ep, !r, 1);
+        return r ? r : code_error(x->bulk.code);
+    }
+
+    return (int) x->bulk.transferred;
+}
+
+static void bulk_event(struct xhci *x, uint32_t trb, uint32_t code, uint32_t left)
+{
+    size_t before = 0;
+
+    if (x->bulk.done)
+        return;
+    for (int i = 0; i < x->bulk.n; i++) {
+        if (x->bulk.trbs[i] == trb) {
+            x->bulk.transferred = before + x->bulk.lengths[i] - MIN(left, x->bulk.lengths[i]);
+            x->bulk.code = code;
+            x->bulk.done = 1;
+            return;
+        }
+        before += x->bulk.lengths[i];
+    }
 }
 
 static void arm(struct xhci *x, struct xdev *d, int ep)
@@ -482,7 +600,7 @@ static int xhci_pipe_open(struct usb_pipe *pipe)
         interval++;
     put_ep_context(x, d, ep, 7, pipe->mps, interval);
     d->last_ep = MAX(d->last_ep, ep);
-    r = apply(x, d, TRB_CONFIGURE, BIT(0) | 1u << ep, 0);
+    r = apply(x, d, TRB_CONFIGURE, BIT(0) | 1u << ep, 0, 0);
     if (r) {
         d->last_ep = before;
         ring_free(&d->rings[ep]);
@@ -504,8 +622,8 @@ static void xhci_pipe_close(struct usb_pipe *pipe)
 
     d->pipes[ep] = NULL;
     /* It fails if the endpoint has halted, which is as good */
-    command(x, 0, TRB_TYPE(TRB_STOP_EP) | (uint32_t) ep << 16, &slot);
-    apply(x, d, TRB_CONFIGURE, BIT(0), 1u << ep);
+    command(x, 0, TRB_TYPE(TRB_STOP_EP) | (uint32_t) ep << 16, &slot, 0);
+    apply(x, d, TRB_CONFIGURE, BIT(0), 1u << ep, 0);
     ring_free(&d->rings[ep]);
 }
 
@@ -519,16 +637,22 @@ static void transfer_event(struct xhci *x, const struct trb *t)
     if (code == CC_STOPPED || code == CC_STOPPED_LENGTH || d == NULL)
         return;
     if (ep == EP0) {
-        if (slot != x->control_slot)
-            return;
-        if (t->low == x->control_data && x->control_data != 0 && code == CC_SHORT) {
-            /* The last stage is still to come */
-            x->control_left = left;
-            return;
+        for (int i = 0; i < 2; i++) {
+            if (slot != x->controls[i].slot)
+                continue;
+            if (t->low == x->controls[i].data && x->controls[i].data != 0 && code == CC_SHORT) {
+                /* The last stage is still to come */
+                x->controls[i].left = left;
+                continue;
+            }
+            x->controls[i].code = code;
+            x->controls[i].done = 1;
+            wake_up(&x->hc.wait);
         }
-        x->control_code = code;
-        x->control_done = 1;
-        wake_up(&x->hc.wait);
+        return;
+    }
+    if (slot == x->bulk.slot && ep == x->bulk.ep) {
+        bulk_event(x, t->low, code, left);
         return;
     }
     pipe = d->pipes[ep];
@@ -569,12 +693,14 @@ static void xhci_irq(struct usb_hc *hc)
             transfer_event(x, &t);
             break;
         case TRB_EV_COMMAND:
-            if (t.low != x->command_trb)
-                break;
-            x->command_code = t.status >> 24;
-            x->command_slot = t.control >> 24;
-            x->command_done = 1;
-            wake_up(&x->hc.wait);
+            for (int i = 0; i < 2; i++) {
+                if (t.low != x->commands_out[i].trb || x->commands_out[i].done)
+                    continue;
+                x->commands_out[i].code = t.status >> 24;
+                x->commands_out[i].slot = t.control >> 24;
+                x->commands_out[i].done = 1;
+                wake_up(&x->hc.wait);
+            }
             break;
         case TRB_EV_PORT:
             usb_kick();
@@ -596,6 +722,9 @@ static const struct usb_hc_ops xhci_ops = {
     .control = xhci_control,
     .pipe_open = xhci_pipe_open,
     .pipe_close = xhci_pipe_close,
+    .bulk_open = xhci_bulk_open,
+    .bulk = xhci_bulk,
+    .bulk_reset = xhci_bulk_reset,
     .irq = xhci_irq,
 };
 

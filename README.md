@@ -24,7 +24,7 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
 - **Network**: TCP/IP over an Intel 8254x (e1000) card: ARP, IPv4, ICMP, UDP, TCP, configured by DHCP; BSD sockets, `AF_UNIX` included (with descriptor passing). DNS resolver in the libc. Tools: `ifconfig route ping dhcpc host nc wget httpd telnetd`; `wget` also speaks HTTPS (TLS 1.2/1.3, `doc/tls.md`).
 - **Video** (`doc/video.md`): `/dev/fb0` with the interface of Linux frame buffers, on QEMU and VirtualBox cards and on any card with a VESA BIOS; the console is drawn on it, `fbset` changes the mode.
 - **Input** (`doc/input.md`): PS/2 and USB keyboards, mice and tablets in `/dev/input`, with the interface of Linux evdev.
-- **USB** (`doc/usb.md`): UHCI, OHCI, EHCI and xHCI controllers, hubs, devices plugged in and out at any time.
+- **USB** (`doc/usb.md`): UHCI, OHCI, EHCI and xHCI controllers, hubs, disks (`/dev/sda`), devices plugged in and out at any time. It can start from a USB stick, on computers with a BIOS.
 - **X Window System** (`doc/xorg.md`): `make xorg` builds the `Xfbdev` server, `twm`, `xterm`, `xclock` and `xeyes`; `startx` starts them.
 - **Xfce 4.12** (`doc/xfce.md`): `make xfce` builds the desktop with GTK 2, all it needs and its applications: web browser (NetSurf), mail (Sylpheed), text editor, image viewer, archives, calendar, task manager, screen lock... `startxfce4` starts it.
 - **Users** (`doc/users.md`): owners, groups and permission bits on every filesystem (FAT32 included), set-user-ID programs, hashed passwords; `login su sudo visudo passwd adduser useradd`...

@@ -15,6 +15,11 @@
 .equ    bootloader_size, STAGE2_SECTORS
 .equ    bootloader_lba, STAGE2_LBA
 
+# Entries of 24 bytes, and where they end (also in src/mm/memmap.c)
+.equ    memory_map_used, 0x0FFC
+.equ    memory_map, 0x1000
+.equ    memory_map_end, 0x1000 + 128 * 24
+
 .equ    kernel_start, 0xf000
 .equ    kernel_lba, KERNEL_LBA
 .equ    kernel_relocated_mem, 0x100000

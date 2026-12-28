@@ -16,7 +16,7 @@ OBJECTS		:= $(patsubst %.s,%.o,$(SOURCES))
 all: $(BINARY)
 
 %.o: %.s
-	$(AS) $(LAYOUT_DEFS) $< -o $@
+	$(AS) $(LAYOUT_DEFS) --defsym DISK_ID=$(DISK_ID) $< -o $@
 
 # The partition table holds ROOT_LBA (layout.mk)
 mbr.o: $(STAGE2_BIN) $(KERNEL_BIN)

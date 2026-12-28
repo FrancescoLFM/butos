@@ -34,8 +34,8 @@ Tests are built into `build/tests/` and copied to `/test` only on the test image
 
 ## Physical memory
 
-* Size from CMOS (0x30/0x31: KiB above 1 MiB up to 64 MiB, 0x34/0x35: 64 KiB blocks
-  above 16 MiB). QEMU sets both. Usable RAM is capped at 768 MiB (direct map size).
+* `mm/memmap.c`: the map of the BIOS (INT 15h, E820), left at 0x1000 by `init.s`; without
+  it the size from CMOS (0x34/0x35, only of QEMU). Usable RAM is capped at 768 MiB (direct map size).
 * `mm/pmm.c`: bitmap of 4 KiB frames. Reserved: 0-1 MiB (BIOS, VGA, boot), the kernel
   image, the bitmap itself. API: `pmm_alloc()`, `pmm_alloc_contig(n)`, `pmm_free(p)`,
   `pmm_free_contig(p, n)`, counters for `/proc/meminfo`.

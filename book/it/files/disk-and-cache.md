@@ -27,7 +27,7 @@ Una cosa sorprenderebbe chi conosce altri kernel: dato il comando, butos aspetta
 
 ## I dispositivi a blocchi
 
-Sopra il driver c'è uno strato sottile, `src/fs/blk.c`, che dà un nome a ogni disco e a ogni partizione: `hda` è il disco intero, `hda2` la sua seconda partizione. Una partizione è solo un intervallo: a ogni richiesta si somma il numero del suo primo settore. I file system vedono un array che parte da 0.
+Sopra il driver c'è uno strato sottile, `src/fs/blk.c`, che dà un nome a ogni disco e a ogni partizione: `hda` è il disco intero, `hda2` la sua seconda partizione; i dischi USB sono `sda`, `sdb` e così via, e vanno e vengono. Una partizione è solo un intervallo: a ogni richiesta si somma il numero del suo primo settore. I file system vedono un array che parte da 0.
 
 ## La cache
 

@@ -583,10 +583,11 @@ static void gen_global(struct text *t, int which)
         break;
     case G_PARTITIONS:
         add(t, "major minor  #blocks  name\n\n");
-        for (int i = 0; i < blk_count(); i++) {
+        for (int i = 0; i < BLK_MAX; i++) {
             struct blk_device *b = blk_at(i);
 
-            add(t, "%4u  %7u %10u %s\n", b->rdev >> 8, b->rdev & 0xFF, b->sectors / 2, b->name);
+            if (b->present)
+                add(t, "%4u  %7u %10u %s\n", b->rdev >> 8, b->rdev & 0xFF, b->sectors / 2, b->name);
         }
         break;
     case G_CPUINFO:

@@ -1,6 +1,6 @@
 # Pagine fisiche e heap del kernel
 
-Il kernel sa dall'hardware quanta memoria c'è. Deve ricordarsi quali parti sono occupate. I clienti sono due, con esigenze diverse: l'hardware della paginazione, che vuole pagine intere da 4 KiB, e il codice del kernel stesso, che vuole 40 byte per una struttura. Ci sono quindi due allocatori, il secondo costruito sul primo.
+Il kernel sa dal BIOS quanta memoria c'è, e dove: in una macchina vera ci sono dei buchi (`src/mm/memmap.c`). Deve ricordarsi quali parti sono occupate. I clienti sono due, con esigenze diverse: l'hardware della paginazione, che vuole pagine intere da 4 KiB, e il codice del kernel stesso, che vuole 40 byte per una struttura. Ci sono quindi due allocatori, il secondo costruito sul primo.
 
 ## I frame
 

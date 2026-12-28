@@ -1,6 +1,6 @@
 # USB
 
-The keyboard connector of old PCs had one interrupt line and one register to read. With USB, to know that a key was pressed you need a driver for the controller, one for the bus, one for the keyboard; you need DMA, negotiation, timeouts. It is the price of plugging anything in, at any moment. Here it's about 4,000 lines.
+The keyboard connector of old PCs had one interrupt line and one register to read. With USB, to know that a key was pressed you need a driver for the controller, one for the bus, one for the keyboard; you need DMA, negotiation, timeouts. It is the price of plugging anything in, at any moment. Here it's about 4,700 lines.
 
 <Diagram name="usb" />
 
@@ -43,9 +43,17 @@ A report from a mouse is a few bytes. Which one is the wheel? It depends on the 
 
 `hid.c` interprets it. Butos can use a graphics tablet without having ever heard of it, because it said "absolute position, from 0 to 32767". Most simple systems skip this part and ask devices to use the fixed format made for the BIOS, which has no wheel and no tablets.
 
+## Disks
+
+A USB stick has two more doors, one in each direction, for *bulk* transfers: large amounts of data, with no promise about when. What passes through them is a conversation in three steps, always the same. The kernel sends a 31-byte packet with a command ("read 128 sectors from number 4096"), the data goes one way or the other, the stick answers with 13 bytes that say how it went. The commands are those of SCSI, the disks of the servers of the 1980s.
+
+There was one difficulty. In butos [file systems never sleep](../files/disk-and-cache), while everything in USB does. So disks don't use the thread: who asks for a sector keeps looking at the controller until the data is there. And since the thread may be asleep halfway through a request to the same controller, each driver keeps two of everything: one for those who sleep, one for those who can't.
+
+Butos can start from a stick. The kernel has to find again, by itself, the disk the BIOS had read it from: it keeps the first sector, which has a signature, and compares it with that of every disk that shows up. If none matches it stops, instead of writing on a disk that belongs to another system.
+
 ## Limits
 
-Only keyboards, mice, tablets and hubs work. USB sticks need another type of transfer, *bulk*, which isn't there. And everything has been tried only in QEMU: on seven emulated controllers, but not on a real one. Some parts, such as low speed devices and taking the controller away from the BIOS, were written from the specifications and never executed. `doc/usb.md` says which ones.
+Only keyboards, mice, tablets, disks and hubs work. And everything has been tried only in QEMU: on seven emulated controllers, but not on a real one. Some parts, such as low speed devices and taking the controller away from the BIOS, were written from the specifications and never executed. `doc/usb.md` says which ones.
 
 ## Try it
 

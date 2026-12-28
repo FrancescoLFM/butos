@@ -52,6 +52,8 @@ ROOT_LBA        = $(shell echo $$(( $(KERNEL_LBA) + $(KERNEL_SECTORS) )))
 
 That is also why the root partition isn't at a nice round position.
 
+Before leaving, the loader asks the BIOS for two more things that only the BIOS can give: the *memory map*, the list of which addresses are RAM and which are taken, and the *A20 line*. The second is an old story: to stay compatible with programs of 1981, PCs can start with bit 20 of every address stuck at zero, so that the second megabyte looks like the first. A kernel that is copied to 1 MiB would end up on top of the interrupt table.
+
 ## The limit of 20 bits
 
 An address in this mode is made of two 16-bit numbers, a *segment* and an *offset*: `segment × 16 + offset`. The most that can be reached is about 1 MiB, and the top 384 KiB of it belong to the video memory and the BIOS. The kernel wants to live at 1 MiB, where the free memory begins, but the BIOS can't write there.
@@ -69,7 +71,7 @@ od -A d -t x1 -j 446 -N 32 /dev/hda
 cat /proc/partitions
 ```
 
-In each row the fifth byte is the type (`83` is a Linux file system) and the last eight are the first sector and the length, lowest byte first. Compare the second row with `hda2`.
+In each row the fifth byte is the type (`83` is a Linux file system) and the last eight are the first sector and the length, lowest byte first. Compare the second row with `hda2`. If you started from a USB stick, the disk is `sda`.
 
 ## Sources
 

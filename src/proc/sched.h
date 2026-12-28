@@ -29,6 +29,8 @@ enum { CPU_USER, CPU_SYSTEM, CPU_IDLE };
 extern uint32_t cpu_ticks[3];
 /* Idle loop of the boot context, never returns */
 __noreturn void sched_idle(void);
+/* The boot context leaves the processor to the others until ready() isn't 0 anymore: 0, or -ETIMEDOUT */
+int sched_wait(int (*ready)(void), uint32_t timeout);
 /* Whether a thread is waiting in the run queue */
 int sched_has_ready(void);
 

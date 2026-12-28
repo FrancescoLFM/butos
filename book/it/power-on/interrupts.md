@@ -8,7 +8,7 @@
     serial_init();
     console_init();
 
-    mem = cmos_memory_size();
+    mem = memmap_init();
     vmm_init(mem);
     pmm_init(mem, KERNEL_PHYS_LOAD, virt_to_phys(__kernel_end));
     kheap_init();
@@ -17,7 +17,7 @@
     proc_init();
 ```
 
-La console arriva presto, così tutto quello che va storto dopo si può stampare. La memoria viene prima di qualsiasi cosa che ne chieda. Alla fine `kmain` monta il file system radice, avvia il primo programma, `/sbin/init`, e diventa il thread *idle*: quello che gira quando nessun altro vuole girare.
+La console arriva presto, così tutto quello che va storto dopo si può stampare. La memoria viene prima di qualsiasi cosa che ne chieda. Alla fine `kmain` aspetta il disco da cui è partito il computer (uno USB ci mette un secondo o due a farsi vedere), monta il file system radice, avvia il primo programma, `/sbin/init`, e diventa il thread *idle*: quello che gira quando nessun altro vuole girare.
 
 Da lì in poi il kernel non agisce più di sua iniziativa. Reagisce soltanto. Questo capitolo parla di ciò a cui reagisce.
 

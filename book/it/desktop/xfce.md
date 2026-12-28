@@ -47,7 +47,7 @@ Non tutto qui viene da fuori. L'[editor della console](../devices/terminals) ha 
 
 ## Si può usare?
 
-Nell'emulatore, su un computer recente: sì, senza fretta. Se spostare le finestre è lento, conviene spegnere il compositor. Quello che manca davvero sono le cose che hanno bisogno di driver (audio, chiavette USB) o di un browser moderno: gran parte del web di oggi è fatta di JavaScript.
+Nell'emulatore, su un computer recente: sì, senza fretta. Se spostare le finestre è lento, conviene spegnere il compositor. Quello che manca davvero sono le cose che hanno bisogno di driver (audio, wireless) o di un browser moderno: gran parte del web di oggi è fatta di JavaScript.
 
 E c'è la questione dell'età. GTK 2 e i programmi costruiti sopra non ricevono più correzioni. Per un sistema da studiare va bene; non è il posto per il tuo conto in banca.
 

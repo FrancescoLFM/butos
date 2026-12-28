@@ -1,6 +1,6 @@
 # USB
 
-Il connettore della tastiera dei vecchi PC aveva una linea di interrupt e un registro da leggere. Con USB, per sapere che è stato premuto un tasto servono un driver per il controller, uno per il bus, uno per la tastiera; servono DMA, negoziazione, timeout. È il prezzo per collegare qualsiasi cosa, in qualsiasi momento. Qui sono circa 4.000 righe.
+Il connettore della tastiera dei vecchi PC aveva una linea di interrupt e un registro da leggere. Con USB, per sapere che è stato premuto un tasto servono un driver per il controller, uno per il bus, uno per la tastiera; servono DMA, negoziazione, timeout. È il prezzo per collegare qualsiasi cosa, in qualsiasi momento. Qui sono circa 4.700 righe.
 
 <Diagram name="usb" />
 
@@ -43,9 +43,17 @@ Un rapporto del mouse sono pochi byte. Quale è la rotellina? Dipende dal modell
 
 `hid.c` lo interpreta. Butos può usare una tavoletta grafica senza averne mai sentito parlare, perché è stata lei a dire "posizione assoluta, da 0 a 32767". Molti sistemi semplici saltano questa parte e chiedono ai dispositivi di usare il formato fisso pensato per il BIOS, che non ha né rotellina né tavolette.
 
+## I dischi
+
+Una chiavetta USB ha altre due porte, una per direzione, per i trasferimenti *bulk*: grandi quantità di dati, senza promesse su quando. Quello che ci passa è una conversazione in tre passi, sempre gli stessi. Il kernel manda un pacchetto di 31 byte con un comando ("leggi 128 settori dal numero 4096"), i dati vanno in un verso o nell'altro, la chiavetta risponde con 13 byte che dicono com'è andata. I comandi sono quelli di SCSI, i dischi dei server degli anni '80.
+
+C'era una difficoltà. In butos [i file system non dormono mai](../files/disk-and-cache), mentre nell'USB dormono tutti. Quindi i dischi non usano il thread: chi chiede un settore continua a guardare il controller finché i dati non ci sono. E siccome il thread può essere addormentato a metà di una richiesta allo stesso controller, ogni driver tiene due copie di tutto: una per chi dorme, una per chi non può.
+
+Butos può partire da una chiavetta. Il kernel deve ritrovare da solo il disco da cui il BIOS lo ha letto: conserva il primo settore, che contiene una firma, e lo confronta con quello di ogni disco che si presenta. Se nessuno corrisponde si ferma, invece di scrivere su un disco che appartiene a un altro sistema.
+
 ## Limiti
 
-Funzionano solo tastiere, mouse, tavolette e hub. Le chiavette USB hanno bisogno di un altro tipo di trasferimento, *bulk*, che non c'è. E tutto è stato provato solo in QEMU: su sette controller emulati, ma non su uno vero. Alcune parti, come i dispositivi a bassa velocità e il togliere il controller al BIOS, sono state scritte seguendo le specifiche e mai eseguite. `doc/usb.md` dice quali.
+Funzionano solo tastiere, mouse, tavolette, dischi e hub. E tutto è stato provato solo in QEMU: su sette controller emulati, ma non su uno vero. Alcune parti, come i dispositivi a bassa velocità e il togliere il controller al BIOS, sono state scritte seguendo le specifiche e mai eseguite. `doc/usb.md` dice quali.
 
 ## Provalo tu
 
