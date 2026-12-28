@@ -11,6 +11,8 @@ text screen, 80x25.
 |----------|-------------------------------------------------------------|-------|
 | `bga.c`  | QEMU `-vga std` and `bochs-display`, VirtualBox VBoxVGA     | any size up to the video memory, panning |
 | `vbe.c`  | any card whose BIOS has VESA VBE 2.0 (tried in QEMU: cirrus, vmware, virtio, ati) | those the BIOS lists |
+| `nv50.c` | not a video driver: the 2D engine of NVIDIA cards from G84 to GT21x, see below | those of `vbe.c` |
+| `nv50_ctx.c` | tables for it, from the Linux driver nouveau (MIT license) | |
 | `fb.c`   | current mode, `/dev/fb0`, choice of the mode at boot        | |
 | `fbcon.c`| the console on a frame buffer                               | |
 
@@ -34,6 +36,30 @@ CP437) is also asked to the BIOS, whatever the driver.
 The serial line mirrors the console, whose size is that of the screen: for full-screen
 programs over serial set the size of the other terminal, or `stty rows 24 cols 80`.
 
+## Cards that draw by themselves
+
+There is no standard way to use a graphics processor: each family wants its own driver. The
+modes stay with the BIOS, a `struct fb_accel` (`fb.h`) only adds two operations, filling and
+copying rectangles. The console scrolls with them, and programs have `FBIO_FILLRECT` and
+`FBIO_COPYAREA`, which the processor does when the card can't.
+
+It is off at boot, because a card that gets stuck may take the machine with it. As root:
+
+    fbset -a test       # the processor: wrong pixels and speed
+    fbset -a on         # starts the engine; if it fails, dmesg has its registers
+    fbset -a test       # the card
+    fbset -a off
+
+After an error while drawing the processor takes over.
+
+`nv50.c` is for the GeForce 8 to 300 and the Quadros of those years (chips 84 to A8, not those
+in the chipset), and needs 128 MiB of video memory and 15, 16 or 32 bits per pixel. It was written
+for the Quadro FX 880M (GT216, chip A5) of the ThinkPad W510. **It has not run on a real card
+yet**: only against a model of it in software, written from the same sources as the driver, and QEMU
+emulates none of these cards. `dmesg` tells which card a computer has (`video: card 10de:0a3c`).
+
+The X server doesn't use any of this: it draws in ordinary memory, where the card can't reach.
+
 ## Programs that draw
 
 1. `open("/dev/fb0", O_RDWR)`: root and group `video`.
@@ -43,5 +69,5 @@ programs over serial set the size of the other terminal, or `stty rows 24 cols 8
 4. `KDSETMODE` with `KD_TEXT` at the end. It also happens when the last descriptor of
    `/dev/fb0` is closed, so a crash doesn't leave the console dead, and in a kernel panic.
 
-Not there: acceleration, hardware cursor, waiting for the vertical retrace, `FBIOBLANK`
+Not there: 3D, hardware cursor, waiting for the vertical retrace, `FBIOBLANK`
 (ENOTTY), more than one card, cards behind a PCI bridge.

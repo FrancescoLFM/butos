@@ -5,6 +5,8 @@
  *   fbset [-d device] -l                   the modes of the card
  *   fbset [-d device] WIDTHxHEIGHT[xBPP]   sets a mode; the console follows
  *   fbset [-d device] -t                   test card, until Enter
+ *   fbset [-d device] -a on|off            whether the card draws by itself (root)
+ *   fbset [-d device] -a test              checks what it draws, and how fast it is
  */
 #include <err.h>
 #include <fcntl.h>
@@ -12,6 +14,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -22,7 +26,7 @@ static struct fb_fix_screeninfo fix;
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: fbset [-d device] [-l | -t | WIDTHxHEIGHT[xBPP]]\n");
+    fprintf(stderr, "usage: fbset [-d device] [-l | -t | -a on|off|test | WIDTHxHEIGHT[xBPP]]\n");
     exit(2);
 }
 
@@ -44,6 +48,7 @@ static void show(const char *device)
            fix.smem_start, fix.line_length, var.yres_virtual);
     printf("    pixel    red %u/%u, green %u/%u, blue %u/%u (bits/offset)\n", var.red.length, var.red.offset,
            var.green.length, var.green.offset, var.blue.length, var.blue.offset);
+    printf("    drawing  %s\n", fix.accel == FB_ACCEL_NONE ? "processor" : "card");
 }
 
 static void list(int fd)
@@ -166,13 +171,137 @@ static void test_card(int fd)
     }
 }
 
+/* ---- drawing by the card ---- */
+
+static unsigned get(unsigned x, unsigned y)
+{
+    const unsigned char *p = mem + y * fix.line_length + x * (var.bits_per_pixel / 8);
+
+    if (var.bits_per_pixel == 32)
+        return *(const uint32_t *) p & 0xFFFFFF;
+    if (var.bits_per_pixel == 16)
+        return *(const uint16_t *) p & (var.green.length == 5 ? 0x7FFF : 0xFFFF);
+    return p[0] | p[1] << 8 | p[2] << 16;
+}
+
+static double now(void)
+{
+    struct timespec t;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double) t.tv_sec + (double) t.tv_nsec / 1e9;
+}
+
+static void fill(int fd, unsigned x, unsigned y, unsigned w, unsigned h, unsigned color)
+{
+    struct fb_fillrect r = { x, y, w, h, color, 0 };
+
+    if (ioctl(fd, FBIO_FILLRECT, &r))
+        err(1, "fill");
+}
+
+static void copy(int fd, unsigned sx, unsigned sy, unsigned dx, unsigned dy, unsigned w, unsigned h)
+{
+    struct fb_copyarea r = { dx, dy, w, h, sx, sy };
+
+    if (ioctl(fd, FBIO_COPYAREA, &r))
+        err(1, "copy");
+}
+
+/* The test card, with a rectangle moved over itself in the four directions */
+static unsigned check(int fd)
+{
+    static const int moves[4][2] = { { 5, 3 }, { -5, 3 }, { 5, -3 }, { -5, -3 } };
+    enum { X = 40, Y = 30, W = 200, H = 120 };
+    static unsigned before[H][W];
+    unsigned wrong = 0;
+
+    for (int i = 0; i < 4; i++) {
+        unsigned dx = (unsigned) (X + moves[i][0]), dy = (unsigned) (Y + moves[i][1]);
+
+        draw_card();
+        for (unsigned y = 0; y < H; y++)
+            for (unsigned x = 0; x < W; x++)
+                before[y][x] = get(X + x, Y + y);
+        copy(fd, X, Y, dx, dy, W, H);
+        for (unsigned y = 0; y < H; y++)
+            for (unsigned x = 0; x < W; x++)
+                wrong += get(dx + x, dy + y) != before[y][x];
+    }
+    fill(fd, X, Y, W, H, scale(0xC0, &var.red) | scale(0x80, &var.green) | scale(0x40, &var.blue));
+    put(0, 0, 0xC08040);
+    for (unsigned y = Y - 1; y <= Y + H; y++)
+        for (unsigned x = X - 1; x <= X + W; x++) {
+            int in = x >= X && x < X + W && y >= Y && y < Y + H;
+
+            wrong += in != (get(x, y) == get(0, 0));
+        }
+
+    return wrong;
+}
+
+/* Millions of pixels per second: what 0 fills the screen, 1 scrolls it by a line of text */
+static double speed(int fd, int what)
+{
+    double start = now(), t;
+    unsigned n = 0;
+
+    do {
+        if (what == 0)
+            fill(fd, 0, 0, var.xres, var.yres, n * 0x010204);
+        else
+            copy(fd, 0, 16, 0, 0, var.xres, var.yres - 16);
+        n++;
+        t = now() - start;
+    } while (t < 1);
+
+    return n * (double) var.xres * (var.yres - (what ? 16 : 0)) / t / 1e6;
+}
+
+static void accel(int fd, const char *what)
+{
+    unsigned wrong;
+    double fills, copies;
+    int tty;
+
+    if (!strcmp(what, "on") || !strcmp(what, "off")) {
+        if (ioctl(fd, FBIO_ACCEL, !strcmp(what, "on")))
+            err(1, "can't change who draws (see dmesg)");
+        return;
+    }
+    if (strcmp(what, "test"))
+        usage();
+    mem = mmap(NULL, fix.line_length * var.yres, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mem == MAP_FAILED)
+        err(1, "can't map the frame buffer");
+    tty = open("/dev/tty", O_RDWR);
+    if (tty >= 0)
+        ioctl(tty, KDSETMODE, KD_GRAPHICS);
+    wrong = check(fd);
+    fills = speed(fd, 0);
+    copies = speed(fd, 1);
+    if (tty >= 0) {
+        ioctl(tty, KDSETMODE, KD_TEXT);
+        close(tty);
+    }
+    /* It is turned off by an error */
+    get_info(fd);
+    printf("%s: %u wrong pixels, fill %.0f, copy %.0f million pixels per second\n",
+           fix.accel == FB_ACCEL_NONE ? "processor" : "card", wrong, fills, copies);
+    if (wrong != 0)
+        exit(1);
+}
+
 int main(int argc, char **argv)
 {
-    const char *device = "/dev/fb0";
+    const char *device = "/dev/fb0", *do_accel = NULL;
     int opt, fd, do_list = 0, do_test = 0;
 
-    while ((opt = getopt(argc, argv, "d:lt")) != -1) {
+    while ((opt = getopt(argc, argv, "a:d:lt")) != -1) {
         switch (opt) {
+        case 'a':
+            do_accel = optarg;
+            break;
         case 'd':
             device = optarg;
             break;
@@ -186,14 +315,16 @@ int main(int argc, char **argv)
             usage();
         }
     }
-    if (argc - optind > 1 || (argc - optind) + do_list + do_test > 1)
+    if (argc - optind > 1 || (argc - optind) + do_list + do_test + (do_accel != NULL) > 1)
         usage();
-    fd = open(device, optind < argc || do_test ? O_RDWR : O_RDONLY);
+    fd = open(device, optind < argc || do_test || do_accel ? O_RDWR : O_RDONLY);
     if (fd < 0)
         err(1, "%s", device);
     get_info(fd);
     if (do_list)
         list(fd);
+    else if (do_accel)
+        accel(fd, do_accel);
     else if (do_test)
         test_card(fd);
     else if (optind < argc)

@@ -20,7 +20,8 @@
 ## Desktop (Xfce, vedi doc/xfce.md)
 - login grafico, avvio del desktop all'accensione
 - blocco dello schermo anche per root, un browser con JavaScript moderno, `zip`/`unzip`
-- cambio di risoluzione con X avviato (RandR), accelerazione (virtio-gpu)
+- cambio di risoluzione con X avviato (RandR)
+- accelerazione: provare `nv50.c` su una scheda vera (`fbset -a on`, `doc/video.md`), usarla in `Xfbdev`, altre famiglie (Radeon, Intel, virtio-gpu)
 - audio, dischi rimovibili
 
 ## Kernel

@@ -29,6 +29,11 @@ static struct {
     int x, y, visible;
 } drawn;
 
+/* Rows that moved since the last flush: only a hint, what is left to draw is found by comparing */
+static struct {
+    int first, last, lines;
+} moved;
+
 static int cx, cy;
 static int wrap_pending;
 static int top, bottom;             /* scroll region, inclusive */
@@ -104,6 +109,15 @@ static void fill_cells(int from, int to)
         cells[i] = blank;
 }
 
+static void note_scroll(int first, int last, int n)
+{
+    if (moved.first != first || moved.last != last)
+        moved.lines = 0;
+    moved.first = first;
+    moved.last = last;
+    moved.lines += n;
+}
+
 /* Moves rows [first, last] up by n inside them, blanking the bottom ones */
 static void scroll_up(int first, int last, int n)
 {
@@ -112,6 +126,7 @@ static void scroll_up(int first, int last, int n)
     if (n > last - first + 1)
         n = last - first + 1;
     touch(first, last);
+    note_scroll(first, last, n);
     memmove(cells + first * cols, cells + (first + n) * cols,
             (size_t) (last - first + 1 - n) * cols * 2);
     fill_cells((last - n + 1) * cols, (last + 1) * cols);
@@ -124,6 +139,7 @@ static void scroll_down(int first, int last, int n)
     if (n > last - first + 1)
         n = last - first + 1;
     touch(first, last);
+    note_scroll(first, last, -n);
     memmove(cells + (first + n) * cols, cells + first * cols,
             (size_t) (last - first + 1 - n) * cols * 2);
     fill_cells(first * cols, (first + n) * cols);
@@ -177,16 +193,37 @@ static void reset(void)
     move_to(0, 0);
 }
 
+/* Lets the display move what it has already drawn */
+static void flush_scroll(void)
+{
+    int n = moved.lines, height = moved.last - moved.first + 1, kept = height - (n < 0 ? -n : n);
+    uint16_t *start = &shown[moved.first * cols];
+
+    moved.lines = 0;
+    if (kept <= 0 || display->scroll(moved.first, moved.last, n))
+        return;
+    if (n > 0)
+        memmove(start, start + n * cols, (size_t) kept * cols * 2);
+    else
+        memmove(start - n * cols, start, (size_t) kept * cols * 2);
+}
+
 /* Draws the cells that changed since the last time, then the cursor */
 static void flush(void)
 {
+    int scrolls = moved.lines != 0 && display->scroll != NULL;
+
     if (suspended)
         return;
-    if (display->soft_cursor && drawn.visible && (!cursor_visible || drawn.x != cx || drawn.y != cy)) {
+    if (display->soft_cursor && drawn.visible &&
+        (!cursor_visible || drawn.x != cx || drawn.y != cy || scrolls)) {
         /* Take it away: draw what is under it */
         display->draw(drawn.x, drawn.y, 1, &shown[drawn.y * cols + drawn.x]);
         drawn.visible = 0;
     }
+    if (scrolls)
+        flush_scroll();
+    moved.lines = 0;
     for (int y = dirty_first; y <= dirty_last; y++) {
         uint16_t *want = &cells[y * cols], *have = &shown[y * cols];
 
@@ -220,6 +257,7 @@ static void redraw(void)
     if (suspended)
         return;
     display->clear();
+    moved.lines = 0;
     for (int i = 0; i < rows * cols; i++)
         shown[i] = (uint16_t) ~cells[i];
     drawn.x = drawn.y = 0;

@@ -4,7 +4,9 @@
 #include <fs/vfs.h>
 #include <arch/cpu.h>
 #include <arch/uaccess.h>
+#include <drivers/pci.h>
 #include <mm/pmm.h>
+#include <proc/cred.h>
 #include <libs/print.h>
 #include <libs/string.h>
 #include <butos/errno.h>
@@ -18,6 +20,10 @@
 static struct fb the_fb;
 static struct fb *fb0;
 static int opens;
+
+#define PCI_CLASS_DISPLAY   0x03
+#define PCI_DISPLAY_VGA     0x00
+#define PCI_DISPLAY_3D      0x02    /* the second card of some laptops */
 
 struct fb *fb_device(void)
 {
@@ -38,11 +44,89 @@ void fb_set_channels(struct fb_mode *m)
     m->transp = (struct fb_bitfield) { 0, 0, 0 };
 }
 
+/* ---- drawing ---- */
+
+static int set_accel(struct fb *fb, int on)
+{
+    uint32_t flags;
+    int err = 0;
+
+    if (fb->accel == NULL)
+        return on ? -ENODEV : 0;
+    flags = irq_save();
+    if (on && !fb->accel_on) {
+        err = fb->accel->start(fb);
+        fb->accel_on = !err;
+    } else if (!on && fb->accel_on) {
+        fb->accel_on = 0;
+        fb->accel->stop(fb);
+    }
+    irq_restore(flags);
+
+    return err;
+}
+
+/* Off while the card works: a kernel message meanwhile is drawn by the processor. And it stays
+   off after an error */
+#define TRY_ACCEL(FB, CALL) do {                    \
+        uint32_t flags_ = irq_save();               \
+        int done_ = 0;                              \
+        if ((FB)->accel_on) {                       \
+            (FB)->accel_on = 0;                     \
+            done_ = !(CALL);                        \
+            (FB)->accel_on = done_;                 \
+            if (!done_)                             \
+                (FB)->accel->stop(FB);              \
+        }                                           \
+        irq_restore(flags_);                        \
+        if (done_)                                  \
+            return;                                 \
+    } while (0)
+
+void fb_fill(struct fb *fb, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color)
+{
+    uint32_t bytes = (fb->mode.bpp + 7) / 8;
+    volatile uint8_t *line = fb->mem + y * fb->mode.pitch + x * bytes;
+
+    TRY_ACCEL(fb, fb->accel->fill(fb, x, y, w, h, color));
+    for (; h > 0; h--, line += fb->mode.pitch) {
+        if (bytes == 4) {
+            for (uint32_t i = 0; i < w; i++)
+                ((volatile uint32_t *) line)[i] = color;
+        } else if (bytes == 2) {
+            for (uint32_t i = 0; i < w; i++)
+                ((volatile uint16_t *) line)[i] = (uint16_t) color;
+        } else {
+            for (uint32_t i = 0; i < w * 3; i += 3) {
+                line[i] = (uint8_t) color;
+                line[i + 1] = (uint8_t) (color >> 8);
+                line[i + 2] = (uint8_t) (color >> 16);
+            }
+        }
+    }
+}
+
+void fb_copy(struct fb *fb, uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h)
+{
+    uint32_t bytes = (fb->mode.bpp + 7) / 8, pitch = fb->mode.pitch;
+
+    TRY_ACCEL(fb, fb->accel->copy(fb, sx, sy, dx, dy, w, h));
+    for (uint32_t i = 0; i < h; i++) {
+        /* Lines not copied yet must not be overwritten */
+        uint32_t y = dy > sy ? h - 1 - i : i;
+
+        memmove((void *) (fb->mem + (dy + y) * pitch + dx * bytes),
+                (void *) (fb->mem + (sy + y) * pitch + sx * bytes), w * bytes);
+    }
+}
+
 static int switch_mode(struct fb *fb, const struct fb_mode *m)
 {
     uint32_t flags = irq_save();
-    int err = fb->ops->set_mode(fb, m);
+    int accelerated = fb->accel_on, err;
 
+    set_accel(fb, 0);
+    err = fb->ops->set_mode(fb, m);
     if (!err) {
         fb->mode = *m;
         fb->yoffset = 0;
@@ -53,6 +137,9 @@ static int switch_mode(struct fb *fb, const struct fb_mode *m)
         fb->ops->set_mode(fb, &fb->mode);
         fbcon_mode_changed(fb);
     }
+    /* A depth the card can't draw with is not an error */
+    if (accelerated)
+        set_accel(fb, 1);
     irq_restore(flags);
 
     return err;
@@ -100,11 +187,20 @@ static int choose_mode(struct fb *fb, const char *s, struct fb_mode *m)
     return m->xres ? 0 : -EINVAL;
 }
 
+static void print_card(const struct pci_func *f, void *arg)
+{
+    (void) arg;
+    printk("video: card %04x:%04x at %02x:%02x.%u\n", f->vendor_id, f->device_id, f->bus, f->device, f->function);
+}
+
 void video_init(void)
 {
     struct fb *fb = &the_fb;
     struct fb_mode m;
 
+    /* Even without a driver for it: dmesg says what a real computer has */
+    pci_find_class(PCI_CLASS_DISPLAY, PCI_DISPLAY_VGA, print_card, NULL);
+    pci_find_class(PCI_CLASS_DISPLAY, PCI_DISPLAY_3D, print_card, NULL);
     if (!strcmp(VIDEO_DEFAULT, "text"))
         return;
     /* While the card is still in text mode, as the BIOS left it */
@@ -116,8 +212,11 @@ void video_init(void)
         return;
     }
     fb0 = fb;
+    nv50_probe(fb);
     printk("fb0: %s, %ux%u, %u bits per pixel, %u KiB at 0x%08x\n", fb->name, fb->mode.xres, fb->mode.yres,
            fb->mode.bpp, (unsigned) (fb->size >> 10), fb->phys);
+    if (fb->accel != NULL)
+        printk("fb0: %s can draw by itself, \"fbset -a on\" to try it\n", fb->accel->name);
 }
 
 /* ---- /dev/fb0 ---- */
@@ -186,6 +285,7 @@ static void get_fix(struct fb_fix_screeninfo *fix)
     fix->visual = FB_VISUAL_TRUECOLOR;
     fix->ypanstep = fb0->ops->pan != NULL;
     fix->line_length = fb0->mode.pitch;
+    fix->accel = fb0->accel_on ? FB_ACCEL_BUTOS : FB_ACCEL_NONE;
 }
 
 static int pan(uint32_t xoffset, uint32_t yoffset)
@@ -234,18 +334,28 @@ static int put_var(struct fb_var_screeninfo *v)
     return err;
 }
 
+static int inside(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    const struct fb_mode *m = &fb0->mode;
+
+    return x <= m->xres && w <= m->xres - x && y <= m->yres_virtual && h <= m->yres_virtual - y;
+}
+
 static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
 {
     void *user = (void *) arg;
     struct fb_var_screeninfo var;
     struct fb_fix_screeninfo fix;
     struct fb_modeinfo info;
+    struct fb_fillrect fill;
+    struct fb_copyarea copy;
     struct fb_mode m;
     int err;
 
     /* A reader may look, only a writer may change what is on the screen */
     if ((f->flags & O_ACCMODE) == O_RDONLY &&
-        (request == FBIOPUT_VSCREENINFO || request == FBIOPAN_DISPLAY))
+        (request == FBIOPUT_VSCREENINFO || request == FBIOPAN_DISPLAY || request == FBIO_ACCEL ||
+         request == FBIO_FILLRECT || request == FBIO_COPYAREA))
         return -EACCES;
     switch (request) {
     case FBIOGET_VSCREENINFO:
@@ -275,6 +385,27 @@ static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
         info.yres = m.yres;
         info.bits_per_pixel = m.bpp;
         return copy_to_user(user, &info, sizeof(info)) ? -EFAULT : 0;
+    case FBIO_ACCEL:
+        /* A card that is stuck may take the whole machine with it */
+        if (!is_root())
+            return -EPERM;
+        return set_accel(fb0, arg != 0);
+    case FBIO_FILLRECT:
+        if (copy_from_user(&fill, user, sizeof(fill)))
+            return -EFAULT;
+        if (!inside(fill.dx, fill.dy, fill.width, fill.height) || fill.rop != 0)
+            return -EINVAL;
+        if (fill.width > 0 && fill.height > 0)
+            fb_fill(fb0, fill.dx, fill.dy, fill.width, fill.height, fill.color);
+        return 0;
+    case FBIO_COPYAREA:
+        if (copy_from_user(&copy, user, sizeof(copy)))
+            return -EFAULT;
+        if (!inside(copy.dx, copy.dy, copy.width, copy.height) || !inside(copy.sx, copy.sy, copy.width, copy.height))
+            return -EINVAL;
+        if (copy.width > 0 && copy.height > 0)
+            fb_copy(fb0, copy.sx, copy.sy, copy.dx, copy.dy, copy.width, copy.height);
+        return 0;
     default:
         return -ENOTTY;
     }

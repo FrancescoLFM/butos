@@ -95,6 +95,64 @@ static void test_memory(int fd)
     CHECK_EQ(sc1(close, rofd), 0);
 }
 
+static void fill(int fd, unsigned x, unsigned y, unsigned w, unsigned h, unsigned color, int expect)
+{
+    struct fb_fillrect r = { x, y, w, h, color, 0 };
+
+    CHECK_EQ(sc3(ioctl, fd, FBIO_FILLRECT, &r), expect);
+}
+
+static unsigned pixel(int fd, unsigned x, unsigned y)
+{
+    unsigned bytes = var.bits_per_pixel / 8, v = 0;
+
+    CHECK_EQ(sc4(pread, fd, &v, bytes, y * fix.line_length + x * bytes), (long) bytes);
+    return v;
+}
+
+/* Rectangles, by the card or by the processor: a square moved over itself in every direction */
+static void test_drawing(int fd)
+{
+    static const int moves[4][2] = { { 3, 2 }, { -3, 2 }, { 3, -2 }, { -3, -2 } };
+    struct fb_copyarea c;
+    int rofd;
+
+    for (int i = 0; i < 4; i++) {
+        fill(fd, 0, 0, 64, 64, 0x1111, 0);
+        fill(fd, 20, 20, 10, 10, 0x2222, 0);
+        /* So that lines and columns out of order are noticed */
+        fill(fd, 22, 23, 1, 1, 0x3333, 0);
+        c.sx = c.sy = 20;
+        c.dx = (unsigned) (20 + moves[i][0]);
+        c.dy = (unsigned) (20 + moves[i][1]);
+        c.width = c.height = 10;
+        CHECK_EQ(sc3(ioctl, fd, FBIO_COPYAREA, &c), 0);
+        for (unsigned y = 10; y < 40; y++)
+            for (unsigned x = 10; x < 40; x++) {
+                int copied = x >= c.dx && x < c.dx + 10 && y >= c.dy && y < c.dy + 10;
+                int old = x >= 20 && x < 30 && y >= 20 && y < 30;
+                unsigned ox = copied ? x - c.dx + 20 : x, oy = copied ? y - c.dy + 20 : y;
+                unsigned want = !copied && !old ? 0x1111 : ox == 22 && oy == 23 ? 0x3333 : 0x2222;
+
+                CHECK_EQ(pixel(fd, x, y) & 0xFFFF, want);
+            }
+    }
+
+    /* Up to the last pixel and not beyond */
+    fill(fd, var.xres - 1, var.yres_virtual - 1, 1, 1, 0x4444, 0);
+    CHECK_EQ(pixel(fd, var.xres - 1, var.yres_virtual - 1) & 0xFFFF, 0x4444);
+    fill(fd, var.xres, 0, 0, 1, 0, 0);
+    fill(fd, var.xres - 1, 0, 2, 1, 0, -EINVAL);
+    fill(fd, 0, var.yres_virtual - 1, 1, 2, 0, -EINVAL);
+    fill(fd, 1, 0, 0xFFFFFFFF, 1, 0, -EINVAL);
+    c.sx = var.xres - 9;
+    CHECK_EQ(sc3(ioctl, fd, FBIO_COPYAREA, &c), -EINVAL);
+    rofd = (int) sc3(open, FB, O_RDONLY, 0);
+    CHECK(rofd >= 0);
+    fill(rofd, 0, 0, 1, 1, 0, -EACCES);
+    CHECK_EQ(sc1(close, rofd), 0);
+}
+
 /* Takes the screen and never gives it back */
 static int hog(void *unmapped)
 {
@@ -208,6 +266,7 @@ int main(int argc, char **argv, char **envp)
     CHECK_EQ(mode, KD_GRAPHICS);
 
     test_memory(fd);
+    test_drawing(fd);
     test_modes(fd);
 
     /* Closing the last descriptor gives the screen back to the console */

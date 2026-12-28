@@ -14,6 +14,15 @@
 #define FBIOBLANK           0x4611  /* int FB_BLANK_* */
 /* Butos: the modes of the card. index is given, the rest returned; EINVAL past the last one */
 #define FBIO_GETMODE        0x46F0  /* struct fb_modeinfo * */
+/* Butos: rectangles inside the screen, drawn when the call returns. If fb_fix_screeninfo.accel
+   isn't FB_ACCEL_NONE the card does it, else the processor, and mmap is as fast or faster */
+#define FBIO_FILLRECT       0x46F1  /* const struct fb_fillrect * */
+#define FBIO_COPYAREA       0x46F2  /* const struct fb_copyarea * */
+/* Butos: int, whether the card draws. Only root; ENODEV without a driver for the card */
+#define FBIO_ACCEL          0x46F3
+
+#define FB_ACCEL_NONE       0
+#define FB_ACCEL_BUTOS      0xB0
 
 /* Color maps: ENOTTY, colors are always direct */
 #define FBIOGETCMAP             0x4604  /* struct fb_cmap * */
@@ -103,6 +112,24 @@ struct fb_modeinfo {
     unsigned int xres;
     unsigned int yres;
     unsigned int bits_per_pixel;
+};
+
+struct fb_fillrect {
+    unsigned int dx;
+    unsigned int dy;
+    unsigned int width;
+    unsigned int height;
+    unsigned int color;             /* a pixel, as in memory */
+    unsigned int rop;               /* 0: copy, there is no other */
+};
+
+struct fb_copyarea {
+    unsigned int dx;
+    unsigned int dy;
+    unsigned int width;
+    unsigned int height;
+    unsigned int sx;
+    unsigned int sy;
 };
 
 struct fb_cmap {

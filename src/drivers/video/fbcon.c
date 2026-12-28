@@ -105,13 +105,27 @@ static void fbcon_cursor(int x, int y, int visible, uint16_t cell)
 /* A program drew on the screen: black again, also outside of the cells */
 static void fbcon_clear(void)
 {
-    memset((void *) con->mem, 0, con->mode.pitch * con->mode.yres);
+    fb_fill(con, 0, 0, con->mode.xres, con->mode.yres, 0);
+}
+
+/* Only the card can read what is on the screen faster than it is drawn again */
+static int fbcon_scroll(int first, int last, int n)
+{
+    uint32_t from = (uint32_t) (n > 0 ? first + n : first), to = (uint32_t) (n > 0 ? first : first - n);
+    uint32_t height = (uint32_t) (last - first + 1 - (n > 0 ? n : -n));
+
+    if (!con->accel_on)
+        return -1;
+    fb_copy(con, 0, from * GLYPH_H, 0, to * GLYPH_H, con->mode.xres / GLYPH_W * GLYPH_W, height * GLYPH_H);
+
+    return 0;
 }
 
 void fbcon_mode_changed(struct fb *fb)
 {
     static struct vt_display display = {
-        .draw = fbcon_draw, .cursor = fbcon_cursor, .clear = fbcon_clear, .soft_cursor = 1,
+        .draw = fbcon_draw, .cursor = fbcon_cursor, .clear = fbcon_clear, .scroll = fbcon_scroll,
+        .soft_cursor = 1,
     };
     const struct fb_mode *m = &fb->mode;
 
