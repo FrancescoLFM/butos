@@ -321,7 +321,7 @@ static uint32_t vram_rd(uint32_t at)
 
 /*
  * The processor sees the screen through one of the two apertures of the card (BAR 1 or 3: the
- * BIOS of the ThinkPad W510 uses the second), which go through page tables of the BIOS. So the
+ * BIOS of the ThinkPad W510 seems to use the second), which may go through page tables. So the
  * address says nothing about the place in video memory: it is found by changing a word and
  * looking for it through the window among the registers.
  */
