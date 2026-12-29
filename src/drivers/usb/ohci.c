@@ -24,6 +24,7 @@
 #define HC_CONTROL_HEAD     0x20
 #define HC_CONTROL_CURRENT  0x24
 #define HC_BULK_HEAD        0x28
+#define HC_BULK_CURRENT     0x2C
 #define HC_FM_INTERVAL      0x34
 #define HC_PERIODIC_START   0x40
 #define HC_LS_THRESHOLD     0x44
@@ -34,11 +35,13 @@
 #define CONTROL_RATIO       3u          /* four control transfers for each one of the others */
 #define CONTROL_PLE         BIT(2)
 #define CONTROL_CLE         BIT(4)
+#define CONTROL_BLE         BIT(5)
 #define CONTROL_STATE       (3u << 6)
 #define CONTROL_OPERATIONAL (2u << 6)
 #define CONTROL_IR          BIT(8)      /* its interrupts go to the BIOS, as SMI */
 #define COMMAND_HCR         BIT(0)
 #define COMMAND_CLF         BIT(1)
+#define COMMAND_BLF         BIT(2)
 #define COMMAND_OCR         BIT(3)
 
 #define INT_WDH             BIT(1)
@@ -64,10 +67,12 @@ struct ed {
     volatile uint32_t next;
 } __aligned(16);
 
+#define ED_OUT              (1u << 11)
 #define ED_IN               (2u << 11)
 #define ED_LOW_SPEED        BIT(13)
 #define ED_SKIP             BIT(14)
 #define ED_HALTED           BIT(0)      /* in head */
+#define ED_TOGGLE           BIT(1)      /* in head */
 
 struct td {
     volatile uint32_t flags;
@@ -77,7 +82,8 @@ struct td {
     /* Not of the controller */
     uint32_t start;
     size_t len;
-    struct ohci_pipe *owner;            /* NULL: of the control transfer */
+    struct ohci_pipe *owner;            /* NULL: of a queue */
+    struct ohci_queue *queue;
     volatile int retired;
 } __aligned(32);
 
@@ -111,15 +117,24 @@ struct ohci_pipe {
     struct ed *level;
 };
 
+/* Pages of a bulk transfer and the empty TD that ends the queue; a control one takes four */
+#define TDS_MAX             (USB_BULK_MAX / PAGE_SIZE + 1)
+
+/* Control and bulk transfers, one at a time */
+struct ohci_queue {
+    struct ed *control, *bulk;
+    struct td *tds;
+    struct usb_request setup;
+    volatile int done;
+    int last;                           /* -1: nothing is under way */
+};
+
 struct ohci {
     struct usb_hc hc;
     volatile uint8_t *regs;
     struct hcca *hcca;
     struct ed *skeleton;                /* as in uhci.c, by interval */
-    struct ed *control;
-    struct td *tds;                     /* setup, data, status, end */
-    volatile int done;
-    int last;                           /* -1: no control transfer is under way */
+    struct ohci_queue queues[2];        /* of the thread, polled */
 };
 
 #define OHCI(HC)            ((struct ohci *) (HC))
@@ -201,16 +216,47 @@ static int td_error(const struct td *td)
     return TD_CONDITION(td->flags) == CC_STALL ? -EPIPE : -EIO;
 }
 
-static int ohci_control(struct usb_dev *dev, const struct usb_request *req, void *buf)
+/* Has the controller do the TDs from 0 to last, with an endpoint: 0 or -ETIMEDOUT */
+static int run(struct ohci *o, struct ohci_queue *q, struct ed *ed, uint32_t flags, int toggle, int last, unsigned ms,
+               int polled)
 {
-    static struct usb_request setup __aligned(16);
+    int r;
+
+    for (int i = 0; i <= last; i++)
+        q->tds[i].queue = q;
+    q->done = 0;
+    q->last = last;
+    ed->tail = virt_to_phys(&q->tds[last + 1]);
+    ed->head = virt_to_phys(&q->tds[0]) | (toggle ? ED_TOGGLE : 0);
+    /* Without ED_SKIP: now it is the controller's */
+    ed->flags = flags;
+    wr(o, HC_COMMAND_STATUS, ed == q->bulk ? COMMAND_BLF : COMMAND_CLF);
+    r = usb_wait(&o->hc, &q->done, ms, polled);
+    q->last = -1;
+    ed->flags = ED_SKIP;
+    if (r) {
+        /* It leaves it by the end of the frame, and gives back what it had done */
+        uint32_t irq;
+
+        usb_pause(4, polled);
+        irq = irq_save();
+        o->hc.ops->irq(&o->hc);
+        irq_restore(irq);
+    }
+
+    return r;
+}
+
+static int ohci_control(struct usb_dev *dev, const struct usb_request *req, void *buf, int polled)
+{
     struct ohci *o = OHCI(dev->hc);
-    struct td *t = o->tds;
+    struct ohci_queue *q = &o->queues[polled];
+    struct td *t = q->tds;
     int in = req->type & USB_IN, n = 0, r;
     size_t done = 0;
 
-    setup = *req;
-    fill_td(&t[n], TD_SETUP | TD_TOGGLE_0 | TD_NO_INTERRUPT, virt_to_phys(&setup), sizeof(setup), &t[n + 1]);
+    q->setup = *req;
+    fill_td(&t[n], TD_SETUP | TD_TOGGLE_0 | TD_NO_INTERRUPT, virt_to_phys(&q->setup), sizeof(q->setup), &t[n + 1]);
     n++;
     if (req->length > 0) {
         fill_td(&t[n], (in ? TD_IN | TD_ROUNDING : TD_OUT) | TD_TOGGLE_1 | TD_NO_INTERRUPT, virt_to_phys(buf),
@@ -218,19 +264,8 @@ static int ohci_control(struct usb_dev *dev, const struct usb_request *req, void
         n++;
     }
     fill_td(&t[n], (in && req->length > 0 ? TD_OUT : TD_IN) | TD_TOGGLE_1, 0, 0, &t[n + 1]);
-
-    o->done = 0;
-    o->last = n;
-    o->control->flags = ed_flags(dev, 0, dev->mps0);
-    o->control->tail = virt_to_phys(&t[n + 1]);
-    o->control->head = virt_to_phys(&t[0]);
-    wr(o, HC_COMMAND_STATUS, COMMAND_CLF);
-    r = usb_wait(&o->hc, &o->done, 1000);
-    o->last = -1;
-    o->control->flags = ED_SKIP;
-    if (r)
-        usb_msleep(2);
-    o->control->head = o->control->tail;
+    r = run(o, q, q->control, ed_flags(dev, 0, dev->mps0), 0, n, 1000, polled);
+    q->control->head = q->control->tail;
     for (int i = 0; i <= n; i++) {
         if (!t[i].retired)
             return r ? r : -EIO;
@@ -238,6 +273,65 @@ static int ohci_control(struct usb_dev *dev, const struct usb_request *req, void
             return td_error(&t[i]);
         if (i > 0 && i < n)
             done = td_length(&t[i]);
+    }
+
+    return (int) done;
+}
+
+static int bulk_piece(struct usb_bulk *bulk, uint8_t *buf, size_t len, unsigned ms)
+{
+    struct ohci *o = OHCI(bulk->dev->hc);
+    struct ohci_queue *q = &o->queues[1];
+    struct td *t = q->tds;
+    int in = bulk->address & USB_IN, n = 0, r;
+    size_t done = 0;
+
+    /* A TD can touch two pages. Each one interrupts: those that don't stay in a list of the controller,
+       which must be empty before they are used again. A short packet is an error, that stops the queue,
+       except in the last one */
+    for (size_t at = 0; at < len; n++) {
+        size_t chunk = MIN(len - at, (size_t) PAGE_SIZE);
+
+        fill_td(&t[n], (in ? TD_IN : TD_OUT) | (in && at + chunk == len ? TD_ROUNDING : 0), virt_to_phys(buf) + at,
+                chunk, &t[n + 1]);
+        at += chunk;
+    }
+    r = run(o, q, q->bulk, ed_flags(bulk->dev, bulk->address & 0x0F, bulk->mps) | (in ? ED_IN : ED_OUT), bulk->toggle,
+            n - 1, ms, 1);
+    bulk->toggle = (q->bulk->head & ED_TOGGLE) != 0;
+    q->bulk->head = q->bulk->tail;
+    for (int i = 0; i < n; i++) {
+        uint32_t condition = TD_CONDITION(t[i].flags);
+
+        if (!t[i].retired)
+            return r ? r : (int) done;
+        if (condition != 0 && condition != CC_UNDERRUN)
+            return td_error(&t[i]);
+        done += td_length(&t[i]);
+    }
+
+    return (int) done;
+}
+
+/*
+ * A frame has room for 19 packets. QEMU has no such limit, and after 33 for the
+ * same endpoint it takes the queue for an endless one and stops the controller
+ */
+#define OUT_PACKETS     32
+
+static int ohci_bulk(struct usb_bulk *bulk, void *buf, size_t len, unsigned ms)
+{
+    size_t piece = bulk->address & USB_IN ? len : (size_t) OUT_PACKETS * bulk->mps, done = 0;
+
+    while (done < len) {
+        size_t n = MIN(len - done, piece);
+        int r = bulk_piece(bulk, (uint8_t *) buf + done, n, ms);
+
+        if (r < 0)
+            return r;
+        done += (size_t) r;
+        if ((size_t) r < n)
+            break;
     }
 
     return (int) done;
@@ -306,8 +400,10 @@ static void retire(struct ohci *o, struct td *td)
 
     td->retired = 1;
     if (p == NULL) {
-        if (o->last >= 0 && (td == &o->tds[o->last] || TD_CONDITION(td->flags) != 0)) {
-            o->done = 1;
+        struct ohci_queue *q = td->queue;
+
+        if (q->last >= 0 && (td == &q->tds[q->last] || TD_CONDITION(td->flags) != 0)) {
+            q->done = 1;
             wake_up(&o->hc.wait);
         }
         return;
@@ -371,21 +467,30 @@ static const struct usb_hc_ops ohci_ops = {
     .control = ohci_control,
     .pipe_open = ohci_pipe_open,
     .pipe_close = ohci_pipe_close,
+    .bulk = ohci_bulk,
     .irq = ohci_irq,
 };
 
 static int setup(struct ohci *o)
 {
     o->hcca = aligned_kalloc(256, sizeof(*o->hcca));
-    o->skeleton = aligned_kalloc(16, (LEVELS + 1) * sizeof(struct ed));
-    o->tds = aligned_kalloc(32, 4 * sizeof(struct td));
-    if (o->hcca == NULL || o->skeleton == NULL || o->tds == NULL)
+    o->skeleton = aligned_kalloc(16, (LEVELS + 3) * sizeof(struct ed));
+    if (o->hcca == NULL || o->skeleton == NULL)
         return -ENOMEM;
     memset(o->hcca, 0, sizeof(*o->hcca));
-    memset(o->skeleton, 0, (LEVELS + 1) * sizeof(struct ed));
-    memset(o->tds, 0, 4 * sizeof(struct td));
-    o->control = &o->skeleton[LEVELS];
-    o->control->flags = ED_SKIP;
+    memset(o->skeleton, 0, (LEVELS + 3) * sizeof(struct ed));
+    for (int i = 0; i < 2; i++) {
+        o->queues[i].control = &o->skeleton[LEVELS + i];
+        o->queues[i].control->flags = ED_SKIP;
+        o->queues[i].last = -1;
+        o->queues[i].tds = aligned_kalloc(32, TDS_MAX * sizeof(struct td));
+        if (o->queues[i].tds == NULL)
+            return -ENOMEM;
+        memset(o->queues[i].tds, 0, TDS_MAX * sizeof(struct td));
+    }
+    o->queues[0].control->next = virt_to_phys(o->queues[1].control);
+    o->queues[1].bulk = &o->skeleton[LEVELS + 2];
+    o->queues[1].bulk->flags = ED_SKIP;
     for (int i = 0; i < LEVELS; i++) {
         o->skeleton[i].flags = ED_SKIP;
         o->skeleton[i].next = i > 0 ? virt_to_phys(&o->skeleton[i - 1]) : 0;
@@ -420,7 +525,6 @@ void ohci_attach(const struct pci_func *f)
         printk("ohci: can't use the controller at %02x:%02x.%d\n", f->bus, f->device, f->function);
         return;
     }
-    o->last = -1;
     o->hc.ops = &ohci_ops;
     o->hc.pci = *f;
     pci_func_write_word(f, PCI_COMMAND, (uint16_t) (pci_func_read(f, PCI_COMMAND) | PCI_CMD_MEM | PCI_CMD_MASTER));
@@ -442,10 +546,11 @@ void ohci_attach(const struct pci_func *f)
     wr(o, HC_PERIODIC_START, interval * 9 / 10);
     wr(o, HC_LS_THRESHOLD, 0x628);
     wr(o, HC_HCCA, virt_to_phys(o->hcca));
-    wr(o, HC_CONTROL_HEAD, virt_to_phys(o->control));
+    wr(o, HC_CONTROL_HEAD, virt_to_phys(o->queues[0].control));
     wr(o, HC_CONTROL_CURRENT, 0);
-    wr(o, HC_BULK_HEAD, 0);
-    wr(o, HC_CONTROL, CONTROL_RATIO | CONTROL_PLE | CONTROL_CLE | CONTROL_OPERATIONAL);
+    wr(o, HC_BULK_HEAD, virt_to_phys(o->queues[1].bulk));
+    wr(o, HC_BULK_CURRENT, 0);
+    wr(o, HC_CONTROL, CONTROL_RATIO | CONTROL_PLE | CONTROL_CLE | CONTROL_BLE | CONTROL_OPERATIONAL);
     wr(o, HC_RH_STATUS, RH_STATUS_LPSC);
     o->hc.nports = (int) MIN(rd(o, HC_RH_DESC_A) & 0xFF, 15u);
     for (int port = 1; port <= o->hc.nports; port++)

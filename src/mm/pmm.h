@@ -8,7 +8,8 @@
 #define PAGE_SIZE       4096
 #define PAGE_SHIFT      12
 
-/* Marks [0, 1 MiB) and [kernel_start, kernel_end) as used, mem_bytes is the usable RAM */
+/* Marks [0, 1 MiB), [kernel_start, kernel_end) and what memmap.h says isn't RAM as used;
+   mem_bytes is where the RAM ends */
 void pmm_init(uint32_t mem_bytes, uintptr_t kernel_start, uintptr_t kernel_end);
 /* Physical address of a free frame, 0 when out of memory */
 uintptr_t pmm_alloc(void);

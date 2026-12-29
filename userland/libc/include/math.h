@@ -98,6 +98,7 @@ double atan2(double, double); float atan2f(float, float); long double atan2l(lon
 double cos(double);         float cosf(float);          long double cosl(long double);
 double sin(double);         float sinf(float);          long double sinl(long double);
 double tan(double);         float tanf(float);          long double tanl(long double);
+void sincos(double, double *, double *); void sincosf(float, float *, float *); void sincosl(long double, long double *, long double *);
 double acosh(double);       float acoshf(float);        long double acoshl(long double);
 double asinh(double);       float asinhf(float);        long double asinhl(long double);
 double atanh(double);       float atanhf(float);        long double atanhl(long double);

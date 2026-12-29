@@ -24,7 +24,7 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
 - **Network**: TCP/IP over an Intel 8254x (e1000) card: ARP, IPv4, ICMP, UDP, TCP, configured by DHCP; BSD sockets, `AF_UNIX` included (with descriptor passing). DNS resolver in the libc. Tools: `ifconfig route ping dhcpc host nc wget httpd telnetd`; `wget` also speaks HTTPS (TLS 1.2/1.3, `doc/tls.md`).
 - **Video** (`doc/video.md`): `/dev/fb0` with the interface of Linux frame buffers, on QEMU and VirtualBox cards and on any card with a VESA BIOS; the console is drawn on it, `fbset` changes the mode.
 - **Input** (`doc/input.md`): PS/2 and USB keyboards, mice and tablets in `/dev/input`, with the interface of Linux evdev.
-- **USB** (`doc/usb.md`): UHCI, OHCI, EHCI and xHCI controllers, hubs, devices plugged in and out at any time.
+- **USB** (`doc/usb.md`): UHCI, OHCI, EHCI and xHCI controllers, hubs, disks (`/dev/sda`), devices plugged in and out at any time. It can start from a USB stick, on computers with a BIOS.
 - **X Window System** (`doc/xorg.md`): `make xorg` builds the `Xfbdev` server, `twm`, `xterm`, `xclock` and `xeyes`; `startx` starts them.
 - **Xfce 4.12** (`doc/xfce.md`): `make xfce` builds the desktop with GTK 2, all it needs and its applications: web browser (NetSurf), mail (Sylpheed), text editor, image viewer, archives, calendar, task manager, screen lock... `startxfce4` starts it.
 - **Users** (`doc/users.md`): owners, groups and permission bits on every filesystem (FAT32 included), set-user-ID programs, hashed passwords; `login su sudo visudo passwd adduser useradd`...
@@ -35,9 +35,9 @@ Butos started as a bare metal program and is now a small Unix-like operating sys
   - `/sbin/init`.
   - The coreutils: `ls cat cp mv rm mkdir test date wc head tail chmod stat seq` and more.
   - Text tools: `grep sed sort uniq cut tr diff cmp od hexdump more find xargs expr` and more.
-  - System tools: `ps kill stty df du free mount lsblk lscpu dmesg uname reboot` and more.
+  - System tools: `ps kill stty df du free mount lsblk lscpu lspci dmesg uname reboot` and more.
   - `make`.
-  - The full-screen editor `texted`.
+  - The full-screen editor `texted`, with syntax highlighting (C, shell, assembly), and `gtexted`, the same in a window; both can open a terminal below the text.
 - **Native C compiler**: `tcc` (also `cc`, `c99`, `ar`) runs inside butos, links against the butos libc, and supports `-run` (`doc/tcc.md`).
 
 Design and ABI are described in `doc/design.md`. The syscall numbers and shared structures are in `include/uapi/butos/`.
@@ -60,6 +60,7 @@ Override the toolchain prefix with `make CROSS=<prefix>` (see `toolchain.mk`).
 > make            # bootloader, kernel, libc, userland, tcc -> qemu/vhdd.img
 > make run        # boot in QEMU (console also on the terminal through -serial stdio)
                   # make run FWD="tcp:127.0.0.1:8080-:80" forwards port 8080 of the host to port 80
+                  # make run RES=1920x1080 chooses the size of the screen, FULL=1 is full screen
                   # make run USB=xhci adds a USB keyboard and tablet
 > make vnc        # same, with a VNC display
 > make test       # headless test suite: boots twice, checks the results and runs fsck
@@ -102,3 +103,14 @@ PROG = name
 include ../../mk/prog.mk
 ```
 and it is built and installed into the image automatically (`doc/libc.md`).
+
+## License
+
+Butos, its book and its mascot are under the [MIT license](LICENSE). What other people wrote keeps its own:
+
+| What | License |
+|---|---|
+| TinyCC (`ports/tinycc/src`, and the patches next to it) | LGPL 2.1 |
+| Mbed TLS (`ports/mbedtls/src`) | Apache 2.0, or GPL 2.0 or later |
+| Mozilla's certificate authorities (`rootfs/etc/ssl/cert.pem`) | MPL 2.0 |
+| Programs built by `ports/port` (X, GTK, Xfce...), and the patches in `ports/recipes/` | that of each program; their sources aren't in the repository |

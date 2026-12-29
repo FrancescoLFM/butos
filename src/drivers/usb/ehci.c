@@ -120,15 +120,27 @@ struct ehci_pipe {
     int stopped;
 };
 
+/* Of a bulk transfer: 16 KiB each, whatever page they start in, and one that stops the queue */
+#define QTD_BYTES       16384u
+#define QTDS_MAX        (USB_BULK_MAX / QTD_BYTES + 1)
+
+/* Transfers of the asynchronous list, one at a time */
+struct ehci_queue {
+    struct qh *qh;
+    struct qtd *qtds;
+    struct usb_request setup;
+    int control;
+    volatile int done;
+    int last;                           /* -1: nothing is under way */
+};
+
 struct ehci {
     struct usb_hc hc;
     volatile uint8_t *regs;             /* operational */
     uint32_t *frames;
     struct qh *skeleton;                /* as in uhci.c, by interval */
-    struct qh *control;                 /* the only one of the asynchronous list, active during transfers */
-    struct qtd *qtds;                   /* setup, data, status */
-    volatile int done;
-    int last;                           /* -1: no control transfer is under way */
+    /* Of the thread and polled. The controller only goes through their list during transfers */
+    struct ehci_queue queues[2];
     struct ehci_pipe *pipes;
 };
 
@@ -202,8 +214,9 @@ static void fill_qtd(struct qtd *q, uint32_t token, uint32_t buf, size_t len, co
     q->next = next != NULL ? virt_to_phys(next) : LINK_END;
     q->alternate = LINK_END;
     q->buffer[0] = buf;
-    /* A page at most, but it may not start with one */
-    q->buffer[1] = (buf & ~0xFFFu) + PAGE_SIZE;
+    /* The pages that follow */
+    for (uint32_t i = 1; i < 5; i++)
+        q->buffer[i] = (buf & ~0xFFFu) + i * PAGE_SIZE;
     q->token = QTD_ACTIVE | QTD_3_ERRORS | (uint32_t) len << 16 | token;
 }
 
@@ -234,32 +247,50 @@ static void async_schedule(struct ehci *e, int on)
         io_delay();
 }
 
-static int ehci_control(struct usb_dev *dev, const struct usb_request *req, void *buf)
+/* Has the controller do the qtds from 0 to last, with an endpoint: 0 or -ETIMEDOUT */
+static int run(struct ehci *e, struct ehci_queue *q, const struct usb_dev *dev, unsigned ep, unsigned mps,
+               uint32_t flags, int toggle, int last, unsigned ms, int polled)
 {
-    static struct usb_request setup __aligned(16);
+    int r;
+
+    q->done = 0;
+    /* A queue can't change while the controller may be reading it, and a control transfer may be under way */
+    async_schedule(e, 0);
+    fill_qh(q->qh, dev, ep, mps, flags);
+    q->qh->overlay.token = toggle ? QTD_TOGGLE : 0;
+    q->qh->overlay.next = virt_to_phys(&q->qtds[0]);
+    q->last = last;
+    async_schedule(e, 1);
+    r = usb_wait(&e->hc, &q->done, ms, polled);
+    q->last = -1;
+    async_schedule(e, 0);
+    q->qh->overlay.next = LINK_END;
+    if (e->queues[!polled].last >= 0)
+        async_schedule(e, 1);
+
+    return r;
+}
+
+static int ehci_control(struct usb_dev *dev, const struct usb_request *req, void *buf, int polled)
+{
     struct ehci *e = EHCI(dev->hc);
-    struct qtd *q = e->qtds, *status;
+    struct ehci_queue *queue = &e->queues[polled];
+    struct qtd *q = queue->qtds, *status;
     int in = req->type & USB_IN, n = 1, r;
     size_t done = 0;
 
-    setup = *req;
+    queue->setup = *req;
+    queue->control = 1;
     status = &q[req->length > 0 ? 2 : 1];
-    fill_qtd(&q[0], QTD_SETUP, virt_to_phys(&setup), sizeof(setup), &q[1]);
+    fill_qtd(&q[0], QTD_SETUP, virt_to_phys(&queue->setup), sizeof(queue->setup), &q[1]);
     if (req->length > 0) {
         fill_qtd(&q[1], (in ? QTD_IN : QTD_OUT) | QTD_TOGGLE, virt_to_phys(buf), req->length, status);
         q[1].alternate = virt_to_phys(status);
         n = 2;
     }
     fill_qtd(status, (in && req->length > 0 ? QTD_OUT : QTD_IN) | QTD_TOGGLE | QTD_IOC, 0, 0, NULL);
-
-    e->done = 0;
-    e->last = n;
-    fill_qh(e->control, dev, 0, dev->mps0, QH_HEAD | QH_TOGGLE_QTD | (dev->speed != USB_HIGH ? QH_CONTROL : 0));
-    e->control->overlay.next = virt_to_phys(&q[0]);
-    async_schedule(e, 1);
-    r = usb_wait(&e->hc, &e->done, 1000);
-    e->last = -1;
-    async_schedule(e, 0);
+    r = run(e, queue, dev, 0, dev->mps0,
+            QH_TOGGLE_QTD | (polled ? 0 : QH_HEAD) | (dev->speed != USB_HIGH ? QH_CONTROL : 0), 0, n, 1000, polled);
     for (int i = 0; i <= n; i++) {
         uint32_t token = q[i].token;
 
@@ -274,16 +305,54 @@ static int ehci_control(struct usb_dev *dev, const struct usb_request *req, void
     return (int) done;
 }
 
-static void check_control(struct ehci *e)
+static int ehci_bulk(struct usb_bulk *bulk, void *buf, size_t len, unsigned ms)
+{
+    struct ehci *e = EHCI(bulk->dev->hc);
+    struct ehci_queue *queue = &e->queues[1];
+    struct qtd *q = queue->qtds, *stop = &q[QTDS_MAX - 1];
+    int in = bulk->address & USB_IN, n = 0, r;
+    size_t done = 0;
+
+    queue->control = 0;
+    /* Where the queue goes after a short packet. It isn't active, so it stays there */
+    fill_qtd(stop, 0, 0, 0, NULL);
+    stop->token = 0;
+    for (size_t at = 0; at < len; n++) {
+        size_t chunk = MIN(len - at, (size_t) QTD_BYTES);
+
+        at += chunk;
+        fill_qtd(&q[n], (in ? QTD_IN : QTD_OUT) | (at == len ? QTD_IOC : 0), virt_to_phys(buf) + at - chunk, chunk,
+                 at < len ? &q[n + 1] : NULL);
+        q[n].alternate = virt_to_phys(stop);
+    }
+    r = run(e, queue, bulk->dev, bulk->address & 0x0F, bulk->mps, 0, bulk->toggle, n - 1, ms, 1);
+    bulk->toggle = (queue->qh->overlay.token & QTD_TOGGLE) != 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t token = q[i].token;
+
+        if (token & QTD_ACTIVE)
+            return r ? r : (int) done;
+        if (token & QTD_HALTED)
+            return qtd_error(token);
+        done += MIN(len - i * QTD_BYTES, QTD_BYTES) - QTD_LEFT(token);
+    }
+
+    return (int) done;
+}
+
+static void check_queue(struct ehci *e, struct ehci_queue *q)
 {
     int over = 0;
 
-    if (e->last < 0 || e->done)
+    if (q->last < 0 || q->done)
         return;
-    for (int i = 0; i <= e->last; i++)
-        over |= (e->qtds[i].token & QTD_HALTED) != 0;
-    if (over || !(e->qtds[e->last].token & QTD_ACTIVE)) {
-        e->done = 1;
+    for (int i = 0; i <= q->last; i++) {
+        uint32_t token = q->qtds[i].token;
+
+        over |= (token & QTD_HALTED) || (!q->control && !(token & QTD_ACTIVE) && QTD_LEFT(token) > 0);
+    }
+    if (over || !(q->qtds[q->last].token & QTD_ACTIVE)) {
+        q->done = 1;
         wake_up(&e->hc.wait);
     }
 }
@@ -356,7 +425,8 @@ static void ehci_irq(struct usb_hc *hc)
         usb_kick();
     if (status & STS_FATAL)
         printk("usb%d: the controller has stopped\n", hc->number);
-    check_control(e);
+    check_queue(e, &e->queues[0]);
+    check_queue(e, &e->queues[1]);
     for (struct ehci_pipe *p = e->pipes; p != NULL; p = p->next) {
         uint32_t token = p->qtd.token;
 
@@ -376,6 +446,7 @@ static const struct usb_hc_ops ehci_ops = {
     .control = ehci_control,
     .pipe_open = ehci_pipe_open,
     .pipe_close = ehci_pipe_close,
+    .bulk = ehci_bulk,
     .irq = ehci_irq,
 };
 
@@ -383,13 +454,12 @@ static int setup(struct ehci *e)
 {
     uintptr_t frames = pmm_alloc_zero();
 
-    e->skeleton = aligned_kalloc(32, (LEVELS + 1) * sizeof(struct qh));
-    e->qtds = aligned_kalloc(32, 3 * sizeof(struct qtd));
-    if (frames == 0 || e->skeleton == NULL || e->qtds == NULL)
+    e->skeleton = aligned_kalloc(32, (LEVELS + 2) * sizeof(struct qh));
+    if (frames == 0 || e->skeleton == NULL)
         return -ENOMEM;
-    memset(e->skeleton, 0, (LEVELS + 1) * sizeof(struct qh));
+    memset(e->skeleton, 0, (LEVELS + 2) * sizeof(struct qh));
     e->frames = phys_to_virt(frames);
-    for (int i = 0; i <= LEVELS; i++) {
+    for (int i = 0; i < LEVELS + 2; i++) {
         struct qh *qh = &e->skeleton[i];
 
         qh->next = i == 0 ? LINK_END : virt_to_phys(&e->skeleton[i - 1]) | LINK_QH;
@@ -398,9 +468,16 @@ static int setup(struct ehci *e)
         qh->overlay.next = qh->overlay.alternate = LINK_END;
         qh->overlay.token = QTD_HALTED;
     }
-    e->control = &e->skeleton[LEVELS];
-    e->control->next = virt_to_phys(e->control) | LINK_QH;
-    e->control->endpoint |= QH_HEAD;
+    /* A ring of two */
+    for (int i = 0; i < 2; i++) {
+        e->queues[i].qh = &e->skeleton[LEVELS + i];
+        e->queues[i].qh->next = virt_to_phys(&e->skeleton[LEVELS + !i]) | LINK_QH;
+        e->queues[i].last = -1;
+        e->queues[i].qtds = aligned_kalloc(32, QTDS_MAX * sizeof(struct qtd));
+        if (e->queues[i].qtds == NULL)
+            return -ENOMEM;
+    }
+    e->queues[0].qh->endpoint |= QH_HEAD;
     for (unsigned i = 0; i < FRAMES; i++) {
         int level = 0;
 
@@ -441,7 +518,6 @@ void ehci_attach(const struct pci_func *f)
         printk("ehci: can't use the controller at %02x:%02x.%d\n", f->bus, f->device, f->function);
         return;
     }
-    e->last = -1;
     e->hc.ops = &ehci_ops;
     e->hc.pci = *f;
     pci_func_write_word(f, PCI_COMMAND, (uint16_t) (pci_func_read(f, PCI_COMMAND) | PCI_CMD_MEM | PCI_CMD_MASTER));
@@ -460,7 +536,7 @@ void ehci_attach(const struct pci_func *f)
     if (hcc & HCC_64BIT)
         wr(e, CTRLDSSEGMENT, 0);
     wr(e, PERIODICBASE, virt_to_phys(e->frames));
-    wr(e, ASYNCADDR, virt_to_phys(e->control));
+    wr(e, ASYNCADDR, virt_to_phys(e->queues[0].qh));
     wr(e, USBSTS, 0x3F);
     wr(e, USBCMD, CMD_RUN | CMD_PERIODIC | CMD_ITC_1);
     /* From now on the ports are ours before being of the companions */

@@ -14,6 +14,7 @@
 #define DISPI_INDEX_PORT    0x01CE
 #define DISPI_DATA_PORT     0x01CF
 /* Offsets in BAR 2 */
+#define MMIO_EDID           0x0000      /* zeros if there is none */
 #define MMIO_VGA_PORTS      0x0400      /* ports 0x3C0-0x3DF */
 #define MMIO_DISPI          0x0500
 #define MMIO_SIZE           0x1000
@@ -136,6 +137,18 @@ static const struct fb_ops bochs_ops = {
     .pan = bochs_pan,
 };
 
+/* QEMU describes a monitor of the size asked for with xres and yres (make run RES=...) */
+static void read_edid(struct fb_timing *t)
+{
+    uint8_t edid[FB_EDID_SIZE];
+
+    if (mmio == NULL)
+        return;
+    for (size_t i = 0; i < sizeof(edid); i++)
+        edid[i] = mmio[MMIO_EDID + i];
+    fb_parse_edid(edid, t);
+}
+
 static int bochs_attach(struct fb *fb, uint8_t bus, uint8_t dev)
 {
     uint32_t bar0 = BAR0(bus, dev), bar2 = BAR2(bus, dev), id, size;
@@ -158,6 +171,7 @@ static int bochs_attach(struct fb *fb, uint8_t bus, uint8_t dev)
     max_yres = dispi_read(DISPI_YRES);
     dispi_write(DISPI_ENABLE, 0);
 
+    read_edid(&fb->panel);
     fb->name = "bochs";
     fb->ops = &bochs_ops;
     fb->phys = bar0 & ~0xFu;

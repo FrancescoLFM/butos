@@ -8,7 +8,7 @@
     serial_init();
     console_init();
 
-    mem = cmos_memory_size();
+    mem = memmap_init();
     vmm_init(mem);
     pmm_init(mem, KERNEL_PHYS_LOAD, virt_to_phys(__kernel_end));
     kheap_init();
@@ -17,7 +17,7 @@
     proc_init();
 ```
 
-The console comes early, so that anything that goes wrong afterwards can be printed. Memory comes before anything that allocates. At the end, `kmain` mounts the root file system, starts the first program, `/sbin/init`, and becomes the *idle* thread: what runs when nothing else wants to.
+The console comes early, so that anything that goes wrong afterwards can be printed. Memory comes before anything that allocates. At the end, `kmain` waits for the disk that the computer started from (a USB one takes a second or two to show up), mounts the root file system, starts the first program, `/sbin/init`, and becomes the *idle* thread: what runs when nothing else wants to.
 
 After that, the kernel never runs on its own again. It only reacts. This chapter is about what it reacts to.
 

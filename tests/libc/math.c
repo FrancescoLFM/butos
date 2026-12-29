@@ -19,12 +19,16 @@ int main(void)
 {
     char buf[64];
     int e;
-    double ip;
+    double ip, c;
+    float sf, cf;
     volatile double zero = 0.0, one = 1.0;
 
     CHECK(NEAR(sqrt(2) * sqrt(2), 2), "sqrt");
     CHECK(sqrt(-1) != sqrt(-1), "sqrt(-1) is NaN");
     CHECK(NEAR(sin(M_PI / 6), 0.5) && NEAR(cos(M_PI / 3), 0.5) && NEAR(tan(M_PI / 4), 1), "trig");
+    sincos(M_PI / 6, &ip, &c);
+    sincosf(0, &sf, &cf);
+    CHECK(NEAR(ip, 0.5) && NEAR(c, cos(M_PI / 6)) && sf == 0 && cf == 1, "sincos");
     CHECK(NEAR(atan2(1, 1), M_PI / 4) && NEAR(asin(1), M_PI / 2) && NEAR(acos(0), M_PI / 2), "inverse trig");
     CHECK(NEAR(atan2(-1, -1), -3 * M_PI / 4), "atan2 quadrant");
     CHECK(NEAR(exp(1), M_E) && NEAR(log(M_E), 1) && NEAR(log10(1000), 3) && NEAR(log2(1024), 10), "exp/log");

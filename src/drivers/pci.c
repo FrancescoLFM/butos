@@ -204,69 +204,6 @@ uint8_t pci_read_device_status(uint8_t bus, uint8_t device)
     return status;
 }
 
-uint32_t pci_get_device_num()
-{
-    struct pci_device_info dev_info;
-    struct pci_device_info *dev_info_ptr = &dev_info;
-    uint32_t num = 0;
-
-    for (uint16_t bus = 0; bus < 256; bus++)
-        for (uint8_t dev = 0; dev < 32; dev++) {
-            pci_read_device_info(bus, dev, dev_info_ptr);
-            if (dev_info_ptr->device_id != 0xFFFF) {
-                num++;
-            }
-        }
-
-    return num;
-}
-
-void devs_list_destroy(struct devs_list *devs)
-{
-    for (size_t i=0; i < devs->len; i++) {
-        kfree(devs->buffer[i]);
-    }
-    kfree(devs->buffer);
-    kfree(devs);
-}
-
-struct devs_list *devs_list_init(size_t len)
-{
-    struct devs_list *ret;
-
-    ret = kalloc(sizeof(*ret));
-    if (ret == NULL)
-        return NULL;
-    ret->len = len;
-    ret->buffer = kcalloc(ret->len, sizeof(struct pci_device_info *));
-    if (ret->buffer == NULL)
-        return NULL;
-    
-    for (size_t i=0; i < ret->len; i++) {
-        ret->buffer[i] = kalloc(sizeof(struct pci_device_info));
-        if (ret->buffer[i] == NULL) {
-            ret->len = i;
-            devs_list_destroy(ret);
-            return NULL;
-        }
-    }
-
-    return ret;
-}
-
-void pci_scan_devices(struct devs_list *devs, size_t devs_n)
-{
-    size_t i = 0;
-
-    for (uint8_t dev = 0; dev < devs_n; dev++) {
-        pci_read_device_info(0, (uint8_t) dev, devs->buffer[i]);
-        if (devs->buffer[i]->device_id != 0xFFFF)
-            i++;
-    }
-
-    return;
-}
-
 uint32_t pci_func_read(const struct pci_func *f, uint8_t offset)
 {
     return pci_config_read_long(f->bus, f->device, f->function, offset);
@@ -287,8 +224,10 @@ void pci_func_write_word(const struct pci_func *f, uint8_t offset, uint16_t valu
 #define SUBCLASS_PCI        0x04
 #define BUS_NUMBERS         0x18    // of a bridge: primary, secondary
 
-static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *),
-                        void *arg)
+#define ANY_CLASS           (-1)
+
+/* wanted: class and subclass, 16 bits */
+static void find_on_bus(uint8_t bus, int wanted, void (*fn)(const struct pci_func *, void *), void *arg)
 {
     for (uint8_t dev = 0; dev < 32; dev++) {
         int functions = 1;
@@ -305,13 +244,13 @@ static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (
             f.vendor_id = (uint16_t) id;
             f.device_id = (uint16_t) (id >> 16);
             f.prog_if = (uint8_t) (class >> 8);
-            if ((class >> 24) == classcode && ((class >> 16) & 0xFF) == subclass)
+            if (wanted == ANY_CLASS || (int) (class >> 16) == wanted)
                 fn(&f, arg);
             if ((class >> 16) == ((CLASS_BRIDGE << 8) | SUBCLASS_PCI)) {
                 uint8_t behind = (uint8_t) (pci_func_read(&f, BUS_NUMBERS) >> 8);
 
                 if (behind > bus)
-                    find_on_bus(behind, classcode, subclass, fn, arg);
+                    find_on_bus(behind, wanted, fn, arg);
             }
         }
     }
@@ -319,5 +258,10 @@ static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (
 
 void pci_find_class(uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *), void *arg)
 {
-    find_on_bus(0, classcode, subclass, fn, arg);
+    find_on_bus(0, classcode << 8 | subclass, fn, arg);
+}
+
+void pci_for_each(void (*fn)(const struct pci_func *, void *), void *arg)
+{
+    find_on_bus(0, ANY_CLASS, fn, arg);
 }

@@ -34,8 +34,8 @@ Tests are built into `build/tests/` and copied to `/test` only on the test image
 
 ## Physical memory
 
-* Size from CMOS (0x30/0x31: KiB above 1 MiB up to 64 MiB, 0x34/0x35: 64 KiB blocks
-  above 16 MiB). QEMU sets both. Usable RAM is capped at 768 MiB (direct map size).
+* `mm/memmap.c`: the map of the BIOS (INT 15h, E820), left at 0x1000 by `init.s`; without
+  it the size from CMOS (0x34/0x35, only of QEMU). Usable RAM is capped at 768 MiB (direct map size).
 * `mm/pmm.c`: bitmap of 4 KiB frames. Reserved: 0-1 MiB (BIOS, VGA, boot), the kernel
   image, the bitmap itself. API: `pmm_alloc()`, `pmm_alloc_contig(n)`, `pmm_free(p)`,
   `pmm_free_contig(p, n)`, counters for `/proc/meminfo`.
@@ -258,7 +258,9 @@ details the contract above:
   watches its directory if it is still there with the name it was opened with; writes
   through a shared `mmap` give none. A watch doesn't keep a filesystem busy.
 * Disk (`drivers/ata.c`): bus master DMA, waited for by polling, on IDE controllers that have it
-  (PIIX3 and the like); otherwise PIO.
+  (PIIX3 and the like); otherwise PIO. One disk: the first found on the two channels of the IDE
+  controllers (`fs/disk.c`), which may be any function of a PCI device. DMA is tried at boot
+  against PIO, since two controllers can be set to the same ports.
 * `getrandom` never waits: the generator is seeded at boot.
 * Pipes: 64 KiB ring, writes up to PIPE_BUF (4096) are atomic, SIGPIPE/-EPIPE.
 * Sockets (`net/`): AF_UNIX (stream, datagram, `socketpair`, names in tmpfs or ext2, since FAT32

@@ -3,7 +3,7 @@
 include $(ROOT)/toolchain.mk
 
 RT      = $(ROOT)/tests/rt
-CFLAGS  = -Wall -Wextra -Werror -m32 -std=c99 -O2 -ffreestanding -fno-builtin -nostdlib -fno-pie \
+CFLAGS  = -Wall -Wextra -Werror -m32 -march=i686 -std=c99 -O2 -ffreestanding -fno-builtin -nostdlib -fno-pie \
           -fno-stack-protector -fno-asynchronous-unwind-tables -I$(ROOT)/include/uapi -I$(RT) -MMD -MP
 LDFLAGS = -m32 -nostdlib -static -Wl,--build-id=none
 RT_OBJS = $(RT)/crt0.o $(RT)/rt.o

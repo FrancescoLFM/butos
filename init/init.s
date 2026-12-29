@@ -4,6 +4,7 @@
 
     .global init
 init:
+    cld
     xor     %ax, %ax
     mov     %ax, %ds
     mov     %ax, %es
@@ -27,6 +28,36 @@ _start:
     mov     (num_sectors), %ax
     mov     $kernel_start, %bx
     call    read_sector
+
+    # The memory map, which only the BIOS knows (src/mm/memmap.c)
+    mov     $memory_map, %di
+    xor     %ebx, %ebx
+1:
+    mov     $0xE820, %eax
+    mov     $24, %ecx
+    mov     $0x534D4150, %edx
+    int     $0x15
+    jc      2f
+    cmp     $0x534D4150, %eax
+    jne     2f
+    add     $24, %di
+    cmp     $memory_map_end, %di
+    jae     2f
+    test    %ebx, %ebx
+    jnz     1b
+2:
+    mov     %di, (memory_map_used)
+
+    # Line 20 of the addresses, which old PCs start without: by the BIOS, then by the chipset
+    mov     $0x2401, %ax
+    int     $0x15
+    in      $0x92, %al
+    test    $0x02, %al
+    jnz     3f
+    or      $0x02, %al
+    and     $0xFE, %al
+    out     %al, $0x92
+3:
 
     cli
     lgdt    gdt_descriptor

@@ -1,6 +1,34 @@
 --- a/hw/kdrive/fbdev/fbdev.c
 +++ b/hw/kdrive/fbdev/fbdev.c
-@@ -149,6 +149,7 @@
+@@ -79,7 +79,7 @@
+ {
+     FbdevPriv *priv;
+ 
+-    priv = (FbdevPriv *) malloc(sizeof(FbdevPriv));
++    priv = (FbdevPriv *) calloc(1, sizeof(FbdevPriv));
+     if (!priv)
+         return FALSE;
+ 
+@@ -140,6 +140,18 @@
+         var->sync |= FB_SYNC_VERT_HIGH_ACT;
+ }
+ 
++/* Hz, 0 if the kernel doesn't know */
++static int
++fbdevRefreshRate(const struct fb_var_screeninfo *var)
++{
++    double total = (double) (var->xres + var->left_margin + var->right_margin + var->hsync_len) *
++        (var->yres + var->upper_margin + var->lower_margin + var->vsync_len);
++
++    if (!var->pixclock)
++        return 0;
++    return (int) (1e12 / var->pixclock / total + 0.5);
++}
++
+ static Bool
+ fbdevScreenInitialize(KdScreenInfo * screen, FbdevScrPriv * scrpriv)
+ {
+@@ -149,6 +161,7 @@
      Bool gray;
      struct fb_var_screeninfo var;
      const KdMonitorTiming *t;
@@ -8,7 +36,7 @@
      int k;
  
      k = ioctl(priv->fd, FBIOGET_VSCREENINFO, &var);
-@@ -183,7 +184,11 @@
+@@ -183,7 +196,11 @@
      }
  
      var.activate = FB_ACTIVATE_NOW;
@@ -21,7 +49,15 @@
      var.nonstd = 0;
      var.grayscale = 0;
  
-@@ -280,6 +285,9 @@
+@@ -201,6 +218,7 @@
+ 
+     /* Now get the new screeninfo */
+     ioctl(priv->fd, FBIOGET_VSCREENINFO, &priv->var);
++    screen->rate = fbdevRefreshRate(&priv->var);
+     depth = priv->var.bits_per_pixel;
+     gray = priv->var.grayscale;
+ 
+@@ -280,6 +298,9 @@
      }
      screen->fb.depth = depth;
      screen->fb.bitsPerPixel = priv->var.bits_per_pixel;
@@ -31,7 +67,41 @@
  
      scrpriv->randr = screen->randr;
  
-@@ -339,11 +347,9 @@
+@@ -332,6 +353,33 @@
+     return (CARD8 *) priv->fb + row * priv->fix.line_length + offset;
+ }
+ 
++static Bool fbdevUnmapFramebuffer(KdScreenInfo * screen);
++
++/* A shadow in memory that the card can read: it copies what changes while the
++   server goes on */
++static Bool
++fbdevMapCardShadow(KdScreenInfo * screen)
++{
++    FbdevScrPriv *scrpriv = screen->driver;
++    FbdevPriv *priv = screen->card->driver;
++    size_t size = (size_t) priv->fix.line_length * priv->var.yres;
++    void *p;
++
++    if (priv->fix.accel == FB_ACCEL_NONE || scrpriv->randr != RR_Rotate_0 ||
++        screen->fb.bitsPerPixel != priv->var.bits_per_pixel)
++        return FALSE;
++    p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, priv->fd, FB_SHADOW_OFFSET);
++    if (p == MAP_FAILED)
++        return FALSE;
++    priv->cardShadow = p;
++    priv->cardShadowSize = size;
++    screen->fb.shadow = TRUE;
++    screen->fb.frameBuffer = p;
++    screen->fb.byteStride = priv->fix.line_length;
++    screen->fb.pixelStride = priv->fix.line_length * 8 / priv->var.bits_per_pixel;
++    return TRUE;
++}
++
+ Bool
+ fbdevMapFramebuffer(KdScreenInfo * screen)
+ {
+@@ -339,18 +387,21 @@
      KdPointerMatrix m;
      FbdevPriv *priv = screen->card->driver;
  
@@ -43,13 +113,73 @@
 +    /* The memory of the card is slow to read back (scrolling, translucency):
 +       draw in ordinary memory and copy what changes */
 +    scrpriv->shadow = TRUE;
++
++    screen->width = priv->var.xres;
++    screen->height = priv->var.yres;
  
      KdComputePointerMatrix(&m, scrpriv->randr, screen->width, screen->height);
  
-@@ -396,6 +402,34 @@
+     KdSetPointerMatrix(&m);
+ 
+-    screen->width = priv->var.xres;
+-    screen->height = priv->var.yres;
++    /* When the server starts again the old one is still there */
++    fbdevUnmapFramebuffer(screen);
++    if (fbdevMapCardShadow(screen))
++        return TRUE;
+ 
+     if (scrpriv->shadow) {
+         if (!KdShadowFbAlloc(screen,
+@@ -392,10 +443,80 @@
+ static Bool
+ fbdevUnmapFramebuffer(KdScreenInfo * screen)
+ {
++    FbdevPriv *priv = screen->card->driver;
++
++    if (priv->cardShadow) {
++        munmap(priv->cardShadow, priv->cardShadowSize);
++        priv->cardShadow = NULL;
++        screen->fb.frameBuffer = 0;
++        screen->fb.shadow = FALSE;
++    }
+     KdShadowFbFree(screen);
      return TRUE;
  }
  
++/* The card copies what has changed, without waiting for it */
++static void
++fbdevUpdateCard(ScreenPtr pScreen, shadowBufPtr pBuf)
++{
++    KdScreenPriv(pScreen);
++    FbdevPriv *priv = pScreenPriv->card->driver;
++    RegionPtr damage = shadowDamage(pBuf);
++    BoxPtr pbox = RegionRects(damage);
++    int nbox = RegionNumRects(damage);
++    struct fb_rect rects[64];
++    struct fb_upload upload = { 0, rects };
++
++    if (!pScreenPriv->enabled)
++        return;
++    for (; nbox--; pbox++) {
++        struct fb_rect *r = &rects[upload.count];
++
++        r->x = pbox->x1;
++        r->y = pbox->y1;
++        r->width = pbox->x2 - pbox->x1;
++        r->height = pbox->y2 - pbox->y1;
++        if (r->width && r->height)
++            upload.count++;
++        if (upload.count == 64 || (nbox == 0 && upload.count)) {
++            if (ioctl(priv->fd, FBIO_UPLOAD, &upload) < 0) {
++                /* Somebody has changed the mode */
++                shadowUpdatePacked(pScreen, pBuf);
++                return;
++            }
++            upload.count = 0;
++        }
++    }
++}
++
 +/* From the 32 bits per pixel of the shadow to the 24 of the card */
 +static void
 +fbdevUpdate32to24(ScreenPtr pScreen, shadowBufPtr pBuf)
@@ -81,16 +211,91 @@
  static Bool
  fbdevSetShadow(ScreenPtr pScreen)
  {
-@@ -445,6 +479,8 @@
+@@ -418,7 +539,8 @@
+     update = 0;
+     switch (priv->fix.type) {
+     case FB_TYPE_PACKED_PIXELS:
+-        if (scrpriv->randr)
++        /* Not 0 when the screen isn't rotated */
++        if (scrpriv->randr != RR_Rotate_0)
+             if (priv->var.bits_per_pixel == 16) {
+                 switch (scrpriv->randr) {
+                 case RR_Rotate_90:
+@@ -445,6 +567,10 @@
                  update = shadowUpdateRotatePacked;
          else
              update = shadowUpdatePacked;
 +        if (priv->var.bits_per_pixel == 24)
 +            update = fbdevUpdate32to24;
++        if (priv->cardShadow)
++            update = fbdevUpdateCard;
          break;
  
      case FB_TYPE_PLANES:
-@@ -512,7 +548,10 @@
+@@ -502,6 +628,62 @@
+ }
+ 
+ #ifdef RANDR
++/* The sizes that the card has with the depth in use: that can't change. All with
++   the same rate, the one at the start: the kernel only knows that of the current
++   mode, and a size whose rate changes would be listed twice */
++static void
++fbdevRegisterSizes(ScreenPtr pScreen)
++{
++    KdScreenPriv(pScreen);
++    KdScreenInfo *screen = pScreenPriv->screen;
++    FbdevPriv *priv = screen->card->driver;
++    struct fb_modeinfo info;
++    unsigned int bpp = priv->var.bits_per_pixel;
++
++    if (bpp == 16 && priv->var.green.length == 5)
++        bpp = 15;
++    memset(&info, 0, sizeof(info));
++    for (; ioctl(priv->fd, FBIO_GETMODE, &info) >= 0; info.index++) {
++        RRScreenSizePtr pSize;
++
++        if (info.bits_per_pixel != bpp)
++            continue;
++        pSize = RRRegisterSize(pScreen, info.xres, info.yres,
++                               screen->width_mm, screen->height_mm);
++        if (pSize && screen->rate)
++            RRRegisterRate(pScreen, pSize, screen->rate);
++    }
++}
++
++/* Changes the mode of the card, but not its pixels */
++static Bool
++fbdevSetMode(FbdevPriv * priv, int width, int height)
++{
++    struct fb_var_screeninfo old = priv->var, var = priv->var;
++
++    if (width == var.xres && height == var.yres)
++        return TRUE;
++    var.xres = var.xres_virtual = width;
++    var.yres = var.yres_virtual = height;
++    var.xoffset = var.yoffset = 0;
++    var.activate = FB_ACTIVATE_NOW;
++    if (ioctl(priv->fd, FBIOPUT_VSCREENINFO, &var) < 0)
++        return FALSE;
++    if (ioctl(priv->fd, FBIOGET_VSCREENINFO, &priv->var) < 0 ||
++        ioctl(priv->fd, FBIOGET_FSCREENINFO, &priv->fix) < 0 ||
++        priv->var.bits_per_pixel != old.bits_per_pixel ||
++        priv->var.red.offset != old.red.offset ||
++        priv->var.green.offset != old.green.offset ||
++        priv->var.blue.offset != old.blue.offset) {
++        old.activate = FB_ACTIVATE_NOW;
++        ioctl(priv->fd, FBIOPUT_VSCREENINFO, &old);
++        priv->var = old;
++        ioctl(priv->fd, FBIOGET_FSCREENINFO, &priv->fix);
++        return FALSE;
++    }
++    return TRUE;
++}
++
+ static Bool
+ fbdevRandRGetInfo(ScreenPtr pScreen, Rotation * rotations)
+ {
+@@ -512,7 +694,10 @@
      Rotation randr;
      int n;
  
@@ -102,6 +307,87 @@
  
      for (n = 0; n < pScreen->numDepths; n++)
          if (pScreen->allowedDepths[n].numVids)
+@@ -520,13 +705,17 @@
+     if (n == pScreen->numDepths)
+         return FALSE;
+ 
++    fbdevRegisterSizes(pScreen);
++    /* Last: the others move the list */
+     pSize = RRRegisterSize(pScreen,
+                            screen->width,
+                            screen->height, screen->width_mm, screen->height_mm);
+ 
+     randr = KdSubRotation(scrpriv->randr, screen->randr);
+ 
+-    RRSetCurrentConfig(pScreen, randr, 0, pSize);
++    if (pSize && screen->rate)
++        RRRegisterRate(pScreen, pSize, screen->rate);
++    RRSetCurrentConfig(pScreen, randr, screen->rate, pSize);
+ 
+     return TRUE;
+ }
+@@ -538,6 +727,8 @@
+     KdScreenPriv(pScreen);
+     KdScreenInfo *screen = pScreenPriv->screen;
+     FbdevScrPriv *scrpriv = screen->driver;
++    FbdevPriv *priv = screen->card->driver;
++    int oldxres = priv->var.xres, oldyres = priv->var.yres;
+     Bool wasEnabled = pScreenPriv->enabled;
+     FbdevScrPriv oldscr;
+     int oldwidth;
+@@ -581,6 +772,9 @@
+ 
+     fbdevUnmapFramebuffer(screen);
+ 
++    if (!fbdevSetMode(priv, pSize->width, pSize->height))
++        goto bail4;
++
+     if (!fbdevMapFramebuffer(screen))
+         goto bail4;
+ 
+@@ -613,11 +807,22 @@
+  bail4:
+     fbdevUnmapFramebuffer(screen);
+     *scrpriv = oldscr;
++    (void) fbdevSetMode(priv, oldxres, oldyres);
+     (void) fbdevMapFramebuffer(screen);
+     pScreen->width = oldwidth;
+     pScreen->height = oldheight;
+     pScreen->mmWidth = oldmmwidth;
+     pScreen->mmHeight = oldmmheight;
++    /* The memory of the screen has moved */
++    KdShadowUnset(pScreen);
++    (void) fbdevSetShadow(pScreen);
++    (*pScreen->ModifyPixmapHeader) (fbGetScreenPixmap(pScreen),
++                                    pScreen->width,
++                                    pScreen->height,
++                                    screen->fb.depth,
++                                    screen->fb.bitsPerPixel,
++                                    screen->fb.byteStride,
++                                    screen->fb.frameBuffer);
+ 
+     if (wasEnabled)
+         KdEnableScreen(pScreen);
+@@ -810,6 +1015,7 @@
+ void
+ fbdevScreenFini(KdScreenInfo * screen)
+ {
++    fbdevUnmapFramebuffer(screen);
+ }
+ 
+ void
+--- a/hw/kdrive/fbdev/fbdev.h
++++ b/hw/kdrive/fbdev/fbdev.h
+@@ -41,6 +41,9 @@
+     int fd;
+     char *fb;
+     char *fb_base;
++    /* Shadow that the card reads by itself (butos), NULL if it can't */
++    char *cardShadow;
++    size_t cardShadowSize;
+ } FbdevPriv;
+ 
+ typedef struct _fbdevScrPriv {
 --- a/hw/kdrive/linux/evdev.c
 +++ b/hw/kdrive/linux/evdev.c
 @@ -115,20 +115,6 @@
@@ -125,13 +411,10 @@
      if (ev->code == REL_WHEEL) {
          for (i = 0; i < abs(ev->value); i++) {
              if (ev->value > 0)
-@@ -146,7 +132,37 @@
-             KdEnqueuePointerEvent(pi, flags, 0, 0, 0);
-         }
-     }
-+
-+}
-+
+@@ -149,6 +135,36 @@
+ 
+ }
+ 
 +/* Where a tablet is, on the screen. It may have been plugged in just now: its
 +   range is asked for when it's needed */
 +static int
@@ -147,7 +430,7 @@
 +        return 0;
 +    return (int) (((long long) ke->abs[axis] - info->minimum) * size / range);
 +}
- 
++
 +static void
 +EvdevPtrAbsolute(KdPointerInfo * pi)
 +{
@@ -160,9 +443,11 @@
 +    ke->prevabs[ABS_Y] = ke->abs[ABS_Y];
 +    KdEnqueuePointerEvent(pi, pi->buttonState, EvdevPtrScale(ke, ABS_X, screen->width),
 +                          EvdevPtrScale(ke, ABS_Y, screen->height), 0);
- }
- 
++}
++
  static void
+ EvdevPtrRead(int evdevPort, void *closure)
+ {
 @@ -169,8 +185,11 @@
      for (i = 0; i < n; i++) {
          switch (events[i].type) {

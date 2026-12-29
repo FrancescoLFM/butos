@@ -32,6 +32,9 @@ struct vt_display {
     void (*cursor)(int x, int y, int visible, uint16_t cell);
     /* Before everything is drawn again */
     void (*clear)(void);
+    /* Moves what is drawn on rows [first, last] up by n rows (down if negative), the others keep
+       what they had. NULL or -1: not done, the rows are drawn again */
+    int (*scroll)(int first, int last, int n);
     int soft_cursor;        /* drawn over the cell, not by the hardware */
 };
 

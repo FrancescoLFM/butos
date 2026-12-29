@@ -1434,7 +1434,6 @@ int vfs_init(void)
     char source[32];
     int err;
 
-    blk_init();
     root = blk_root_partition();
     if (root == NULL)
         return -ENODEV;

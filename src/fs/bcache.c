@@ -300,6 +300,8 @@ int bcache_sync(struct bcache *c)
     }
     c->ndirty = 0;
     kfree(list);
+    if (blk_flush(c->dev))
+        err = -EIO;
     if (err)
         printk("bcache: write error on %s\n", c->dev->name);
 

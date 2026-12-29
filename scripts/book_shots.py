@@ -63,6 +63,7 @@ class Machine:
                        check=True, stdout=subprocess.DEVNULL)
         self.process = subprocess.Popen(
             ["qemu-system-x86_64", "-cpu", "qemu64,+rdrand", "-display", "none", "-vga", "std", "-m", "1G",
+             "-global", "VGA.xres=1024", "-global", "VGA.yres=768",
              "-no-reboot", "-serial", "file:" + self.log, "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
              "-device", "piix3-ide,id=ide", "-drive", "id=disk,format=raw,if=none,file=" + img,
              "-device", "ide-hd,drive=disk,bus=ide.0", "-device", "qemu-xhci", "-device", "usb-tablet",
@@ -197,12 +198,22 @@ def mousepad(m):
     m.shot("mousepad")
 
 
+def gtexted(m):
+    desktop(m, "gtexted /root/hello.c", 8)
+    m.key("ctrl", "t")
+    time.sleep(2)
+    for command in ("cc -o hello hello.c", "./hello one two"):
+        m.type(command + "\n")
+        time.sleep(1)
+    m.shot("gtexted")
+
+
 def netsurf(m):
     desktop(m, "netsurf https://example.com/", 15)
     m.shot("netsurf")
 
 
-SHOTS = {f.__name__: f for f in (console, twm, xfce, thunar, mousepad, netsurf)}
+SHOTS = {f.__name__: f for f in (console, twm, xfce, thunar, mousepad, gtexted, netsurf)}
 
 
 def run_script(path):

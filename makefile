@@ -29,6 +29,15 @@ VMNET   = -netdev user,id=n0$(subst $(space),,$(foreach f,$(FWD),$(comma)hostfwd
 # RDRAND, off in the default CPU, feeds the random numbers of the guest
 # Video card: std, cirrus, vmware, virtio...
 VGA    ?= std
+# Monitor of the std card, make run RES=1920x1080 (without it QEMU's own, 1280x800)
+RES     = $(if $(FULL),$(HOSTRES))
+# make run FULL=1: full screen (Ctrl+Alt+F leaves it), at the resolution of this
+# machine's screen where it is easy to know (Linux), else give RES as well
+FULL    =
+HOSTRES = $(shell for c in /sys/class/drm/card*-*; do \
+	[ "$$(cat $$c/enabled 2>/dev/null)" = enabled ] && head -n 1 $$c/modes && break; done)
+VMFULL  = $(if $(FULL),-full-screen)
+VMRES   = $(if $(RES),-global VGA.xres=$(word 1,$(subst x, ,$(RES))) -global VGA.yres=$(word 2,$(subst x, ,$(RES))))
 # make run USB=xhci: keyboard and tablet (a mouse that the window doesn't have to
 # grab) on a USB controller, one of these
 USB     =
@@ -38,7 +47,7 @@ usb_ohci = pci-ohci
 usb_uhci = piix3-usb-uhci
 usbargs = -device $(usb_$(USB)),id=usb -device usb-kbd,bus=usb.0 -device usb-tablet,bus=usb.0
 VMUSB   = $(if $(USB),$(usbargs))
-VMARGS	= -cpu qemu64,+rdrand -vga $(VGA) -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET) $(VMUSB)
+VMARGS	= -cpu qemu64,+rdrand -vga $(VGA) $(VMRES) -serial stdio -device piix3-ide,id=ide -drive id=disk,file=$(IMG),format=$(FORMAT),if=none -device ide-hd,drive=disk,bus=ide.0 -m 2G $(VMNET) $(VMUSB)
 
 DBG    ?= gdb
 DBGSYM  = src/butos
@@ -89,7 +98,7 @@ root:
 # The X server and its first programs (doc/xorg.md), downloaded and built by ports/port:
 # "make xorg" once, after "make"; from then on they are in every image, until
 # "ports/port clean"
-XORG = xorg-server xkeyboard-config font-alias xinit xauth twm xsetroot setxkbmap xeyes xclock xterm
+XORG = xorg-server xkeyboard-config font-alias xinit xauth twm xsetroot setxkbmap xrandr xeyes xclock xterm
 
 .PHONY: xorg
 xorg:
@@ -172,7 +181,7 @@ test-usb: all
 
 .PHONY: run
 run:
-	qemu-system-x86_64 $(VMARGS)
+	qemu-system-x86_64 $(VMARGS) $(VMFULL)
 
 .PHONY: vnc
 vnc:

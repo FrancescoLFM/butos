@@ -7,7 +7,7 @@
 - utenti e gruppi: permessi su tutti i filesystem (anche FAT32), setuid, `login`, `su`, `sudo`, `passwd`, `adduser`...
 - grafica: `/dev/fb0` compatibile con fbdev di Linux, driver Bochs/QEMU/VirtualBox e VESA VBE, console su framebuffer, `fbset`
 - input: tastiere, mouse e tablet PS/2 e USB in `/dev/input`, compatibili con evdev di Linux
-- USB: controller UHCI, OHCI, EHCI e xHCI, hub, collegamento a caldo (`doc/usb.md`, `make test-usb`)
+- USB: controller UHCI, OHCI, EHCI e xHCI, hub, dischi, avvio da chiavetta, collegamento a caldo (`doc/usb.md`, `make test-usb`)
 - thread (futex, TLS, pthread e semafori nella libc), fork copy-on-write, `mmap` condiviso di file e memoria
 - X server (`Xfbdev`) con `twm`, `xterm`, `xclock`, `xeyes` (`make xorg`, poi `startx`), sistema di build per i port (`ports/port`)
 - librerie condivise: linker dinamico, `dlopen`, libc e librerie di X condivise (`doc/dynlink.md`)
@@ -20,11 +20,12 @@
 ## Desktop (Xfce, vedi doc/xfce.md)
 - login grafico, avvio del desktop all'accensione
 - blocco dello schermo anche per root, un browser con JavaScript moderno, `zip`/`unzip`
-- cambio di risoluzione con X avviato (RandR), accelerazione (virtio-gpu)
+- modalità video che il BIOS non ha, scritte dal driver della scheda
+- accelerazione: altre famiglie (Radeon, Intel, virtio-gpu)
 - audio, dischi rimovibili
 
 ## Kernel
-- USB: prove su hardware vero, dischi (trasferimenti bulk)
+- USB: prove su altro hardware vero (finora un vecchio ThinkPad, da chiavetta)
 - priorità nello scheduler (`nice`)
 - ext2: `fsck` dentro butos, journal
 - capability, limiti di risorse (`setrlimit`), quote

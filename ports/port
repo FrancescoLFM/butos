@@ -10,6 +10,7 @@
 # shell that sets
 #   version, url, sha256    of the source archive (none: nothing to download)
 #   deps                    ports it needs
+#   sources                 files of this repository it is made of: it is built again if they change
 #   configure               more arguments for its configure
 #   CFLAGS                  instead of -O2
 # and may define functions run inside the sources, in this order:
@@ -59,9 +60,12 @@ make_tools() {
 # Written by ports/port
 kind=program
 for a; do
-    # The threads are in the libc
     shift
-    [ "\$a" != -pthread ] || continue
+    # The threads are in the libc, which is always given below, like libgcc.
+    # The headers and the libraries of this machine are not for butos
+    case \$a in
+    -pthread|-lc|-lgcc|-lgcc_s|-latomic_asneeded|-I/usr/include|-I/usr/include/*|-L/usr/lib|-L/usr/lib/*|-L/usr/lib32*|-L/lib|-L/lib32*) continue;;
+    esac
     set -- "\$@" "\$a"
     case \$a in
     -c|-S|-E|-M|-MM|-fsyntax-only|-print-*|--version|-v|-V|-dump*|-qversion) kind=object;;
@@ -70,11 +74,11 @@ for a; do
     esac
 done
 c=$libc/build
-# (Old C got away with pointers of the wrong type)
-flags="-Wno-error=incompatible-pointer-types -m32 -march=i686 -std=gnu11 -D__unix__=1 -D__unix=1 -D__butos__=1 -nostdinc
+# (Old C got away with pointers of the wrong type; the gcc of a Linux machine says it is for Linux)
+flags="-Wno-error=incompatible-pointer-types -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -m32 -march=i686 -std=gnu11 -D__unix__=1 -D__unix=1 -D__butos__=1 -nostdinc
     -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables"
 include="-isystem $STAGING/usr/include -isystem $libc/include -isystem $ROOT/include/uapi -isystem $gccinc"
-link="-nostdlib -Wl,--build-id=none -Wl,-z,noexecstack"
+link="-B$B/bin/ld/ -nostdlib -Wl,--build-id=none -Wl,-z,noexecstack"
 dynamic="-Wl,-z,now -Wl,-z,relro -Wl,--hash-style=gnu -Wl,-rpath-link,$STAGING/usr/lib"
 case \$kind in
 object)
@@ -92,6 +96,20 @@ EOF
     # C++ without its library: for code that can do without (harfbuzz)
     sed -e 's/gcc /g++ -nostdlib++ /' -e 's/-Wno-error=incompatible-pointer-types //' -e 's/-std=gnu11/-std=gnu++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit/' \
         "$B/bin/butos-cc.new" > "$B/bin/butos-c++.new"
+    # The gcc of a Linux machine tells its linker to look for libraries in those of the machine
+    mkdir -p "$B/bin/ld"
+    cat > "$B/bin/ld/ld.new" <<EOF
+#!/bin/sh
+# Written by ports/port
+for a; do
+    shift
+    case \$a in -L/usr/lib*|-L/lib*) continue;; esac
+    set -- "\$@" "\$a"
+done
+exec ${CROSS}ld -nostdlib "\$@"
+EOF
+    chmod +x "$B/bin/ld/ld.new"
+    mv "$B/bin/ld/ld.new" "$B/bin/ld/ld"
     hosttools=$(dirname "$(command -v glib-mkenums || echo /usr/bin/x)")
     cat > "$B/bin/butos-pkg-config.new" <<EOF
 #!/bin/sh
@@ -116,7 +134,7 @@ EOF
 
 load() {
     [ -f "$RECIPES/$1/recipe" ] || die "no port called $1"
-    name=$1 version= url= sha256= deps= configure= CFLAGS=
+    name=$1 version= url= sha256= deps= sources= configure= CFLAGS=
     unset -f prepare build install image 2>/dev/null || :
     prepare() { :; }
     build() { configure_unix && make -j"$JOBS"; }
@@ -244,9 +262,10 @@ build_one() {
     touch "$stamp"
 }
 
-# Up to date: built after its recipe last changed
+# Up to date: built after its recipe, and its sources if they are here, last changed
 fresh() {
-    [ -f "$B/stamps/$1" ] && [ -z "$(find "$RECIPES/$1" -newer "$B/stamps/$1" | head -n 1)" ]
+    [ -f "$B/stamps/$1" ] &&
+        [ -z "$(load "$1"; cd "$ROOT"; find "$RECIPES/$1" $sources -newer "$B/stamps/$1" | head -n 1)" ]
 }
 
 # Every port needed by those given, each one after its dependencies, in $order

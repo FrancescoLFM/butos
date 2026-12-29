@@ -6,8 +6,8 @@ Quello che butos non fa, in un posto solo. Alcune sono scelte, altre lavoro non 
 
 - **Un processore**, 32 bit, avvio da BIOS. Niente UEFI, nessuna versione a 64 bit.
 - **768 MiB di memoria** al massimo: quella oltre non si usa.
-- Provato solo in QEMU. I driver coprono l'hardware che QEMU emula.
-- Niente audio, chiavette USB, SATA in modalità nativa (AHCI), wireless, né gestione dell'energia oltre allo spegnimento.
+- Provato in QEMU e, finora, su un solo computer vero, un vecchio ThinkPad. I driver coprono l'hardware che QEMU emula.
+- Niente audio, SATA in modalità nativa (AHCI), wireless, né gestione dell'energia oltre allo spegnimento.
 
 ## Kernel
 

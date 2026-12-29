@@ -8,6 +8,11 @@ export PATH
 # Sockets of X servers, whoever starts them
 mkdir -m 1777 /tmp/.X11-unix /tmp/.ICE-unix 2>/dev/null
 
+# The card draws by itself, if the driver is known to work on it (doc/video.md)
+if [ -e /dev/fb0 ]; then
+    fbset -a auto
+fi
+
 # Network: address, default route and /etc/resolv.conf from DHCP, in the background
 if ifconfig eth0 > /dev/null 2>&1; then
     dhcpc -b eth0

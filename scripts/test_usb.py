@@ -6,12 +6,18 @@ mouse and a tablet. From here, through QMP, keys are pressed, the mouse is
 moved and devices are plugged in and out, while in the guest evtest prints the
 events on the serial port.
 
+The cases of DISKS start butos from a USB disk, or with one that must be left
+alone; then a stick with a bad sector is plugged in, mounted, and pulled out
+while it is in use.
+
 usage: ROOT_LBA=<n> test_usb.py [case...]     (ROOT_LBA from layout.mk)
 Logs in build/usb/<case>.log.
 """
+import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -44,6 +50,62 @@ CASES = {
     "two": (NO_PS2, ["piix3-usb-uhci,id=other", "qemu-xhci,id=u"], [], ("1", "2", "3"), ""),
 }
 
+# name: (controllers, hub, port of the disk that the machine starts from (None: IDE), of the stick, of the keyboard)
+UHCI = ["piix3-usb-uhci,id=u"]
+XHCI = ["qemu-xhci,id=u"]
+DISKS = {
+    "disk-uhci": (UHCI, "2", "1", "2.1", "2.2"),
+    "disk-uhci-hub": (UHCI, "2", "2.3", "1", "2.1"),
+    "disk-ohci": (["pci-ohci,id=u,num-ports=4"], None, "1", "2", "3"),
+    "disk-ehci": (["usb-ehci,id=u"], None, "2", "1", "3"),
+    "disk-xhci": (XHCI, None, "1", "2", "3"),
+    "disk-nec-xhci": (["nec-usb-xhci,id=u"], "1", "2", "1.1", "3"),
+    "disk-ide": (XHCI, None, None, "2", "3"),
+}
+
+DISK_RC = """\
+sleep 1
+stty -echo
+cat /proc/partitions
+mount
+cat /etc/which
+head -c %(boot)d /dev/$(cat /etc/which) | md5sum
+head -c 3000000 /dev/urandom > /big
+echo COPYING
+for i in 1 2 3 4 5 6; do cp /big /big$i; sync; done
+md5sum /big6
+echo COPIED
+read line
+mkdir -p /stick
+mount -t ext2 /dev/sdb1 /stick
+cat /stick/hello
+cp /big /stick/big
+sync
+md5sum < /stick/big
+umount /stick
+mount -t ext2 /dev/sdb1 /stick
+md5sum < /stick/big
+cat /dev/sdb > /dev/null && echo "the bad sector is not"
+head -c 512 /dev/sdb > /dev/null && echo GOOD
+exec 5< /stick/hello
+echo PULL
+read line
+echo more > /stick/more
+sync
+ls /dev | grep sdb
+exec 5<&-
+umount /stick
+echo PULLED
+read line
+mount -t ext2 /dev/sdb1 /stick
+cat /stick/hello
+umount /stick
+echo END
+sync
+sleep 1
+poweroff
+"""
+
 RC = """\
 sleep 2
 stty -echo
@@ -67,6 +129,30 @@ class Failed(Exception):
     pass
 
 
+def mkext2(*args):
+    subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "mkext2.py"), *args], check=True)
+
+
+def read_file(image, lba, path):
+    """A file of an ext2 partition"""
+    return subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "mkext2.py"), "-c", path, image, str(lba)],
+                          check=True, stdout=subprocess.PIPE).stdout
+
+
+def check(image, lba, tmp):
+    """e2fsck on a partition of an image, if this machine has it"""
+    part = image + ".part"
+    fsck = shutil.which("e2fsck")
+    if fsck is None:
+        return
+    with open(image, "rb") as f, open(part, "wb") as out:
+        f.seek(lba * 512)
+        shutil.copyfileobj(f, out, 1 << 20)
+    r = subprocess.run([fsck, "-fn", part], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode != 0:
+        raise Failed("e2fsck: " + r.stdout.decode(errors="replace")[-300:])
+
+
 class Machine:
     def __init__(self, name, tmp):
         machine, controllers, hubs, ports, props = CASES[name]
@@ -80,10 +166,8 @@ class Machine:
         # The disk up to the root filesystem, and a new one with that rc
         with open(os.path.join(ROOT, "qemu", "vhdd.img"), "rb") as disk, open(img, "wb") as f:
             f.write(disk.read(int(lba) * 512))
-        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "mkext2.py"), "-t",
-                        os.path.join(ROOT, "scripts", "perms.table"), img, lba,
-                        os.path.join(ROOT, "build", "sysroot"), rc + "=/etc/rc"], check=True)
-        open(self.log, "w").close()
+        mkext2("-t", os.path.join(ROOT, "scripts", "perms.table"), img, lba,
+               os.path.join(ROOT, "build", "sysroot"), rc + "=/etc/rc")
         args = ["qemu-system-x86_64", *machine, "-cpu", "qemu64,+rdrand", "-display", "none", "-vga", "std",
                 "-m", "256M", "-no-reboot", "-serial", "file:" + self.log, "-nic", "none",
                 "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-device", "piix3-ide,id=ide",
@@ -96,6 +180,10 @@ class Machine:
         for kind, port in zip(("kbd", "mouse", "tablet"), ports):
             if port:
                 args += ["-device", "usb-%s,id=%s,bus=u.0,port=%s%s" % (kind, kind, port, props)]
+        self.start(args, qmp)
+
+    def start(self, args, qmp):
+        open(self.log, "w").close()
         self.process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.qmp = socket.socket(socket.AF_UNIX)
         for _ in range(100):
@@ -262,14 +350,122 @@ def run(name, tmp):
         m.close()
 
 
+STICK_LBA = 2048
+STICK_MB = 24
+BAD_SECTOR = STICK_LBA + STICK_MB * 2048 + 100      # after the partition
+
+
+class DiskMachine(Machine):
+    def __init__(self, name, tmp):
+        controllers, hub, port, self.stick_port, self.kbd_port = DISKS[name]
+        self.log = os.path.join(OUT, name + ".log")
+        self.at = 0
+        self.lba = int(os.environ["ROOT_LBA"])
+        self.which = "sda" if port else "hda"
+        self.img, other, self.stick, rc, which, qmp = (os.path.join(tmp, name + s) for s in
+                                                       (".img", ".other", ".stick", ".rc", ".which", ".q"))
+        with open(rc, "w") as f:
+            f.write(DISK_RC % {"boot": self.lba * 512})
+        with open(os.path.join(ROOT, "qemu", "vhdd.img"), "rb") as disk:
+            self.boot = disk.read(self.lba * 512)
+        for image, text, boot in ((self.img, self.which, self.boot),
+                                  # The disk of another system: the same but for the signature
+                                  (other, "WRONG", self.boot[:440] + b"\1\2\3\4" + self.boot[444:])):
+            with open(image, "wb") as f:
+                f.write(boot)
+            with open(which, "w") as f:
+                f.write(text + "\n")
+            mkext2("-s", "192", "-t", os.path.join(ROOT, "scripts", "perms.table"), image, str(self.lba),
+                   os.path.join(ROOT, "build", "sysroot"), rc + "=/etc/rc", which + "=/etc/which")
+        open(self.stick, "wb").close()
+        with open(which, "w") as f:
+            f.write("hello from the stick\n")
+        mkext2("-s", str(STICK_MB), "-p", "1", self.stick, str(STICK_LBA), which + "=/hello")
+        with open(self.stick, "r+b") as f:
+            f.seek(510)
+            f.write(b"\x55\xaa")
+            f.truncate((BAD_SECTOR + 1000) * 512)
+
+        args = ["qemu-system-x86_64", "-cpu", "qemu64,+rdrand", "-display", "none", "-vga", "std", "-m", "256M",
+                "-no-reboot", "-serial", "file:" + self.log, "-nic", "none",
+                "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+                "-drive", "id=ide,format=raw,if=none,file=" + (other if port else self.img),
+                "-device", "ide-hd,drive=ide,bus=ide.0,bootindex=%d" % (2 if port else 1),
+                "-drive", "id=usb,format=raw,if=none,file=" + (self.img if port else other),
+                "-blockdev", "driver=raw,node-name=stick,file.driver=blkdebug,file.image.driver=file,"
+                "file.image.filename=%s,file.inject-error.0.event=none,file.inject-error.0.iotype=read,file.inject-error.0.sector=%d,"
+                "file.inject-error.0.errno=5" % (self.stick, BAD_SECTOR),
+                "-qmp", "unix:%s,server=on,wait=on" % qmp]
+        for c in controllers:
+            args += ["-device", c]
+        if hub:
+            args += ["-device", "usb-hub,bus=u.0,port=" + hub]
+        args += ["-device", "usb-storage,bus=u.0,drive=usb,port=%s,bootindex=%d" % (port or "1", 1 if port else 2),
+                 "-device", "usb-kbd,id=kbd,bus=u.0,port=" + self.kbd_port]
+        self.start(args, qmp)
+
+    def plug(self):
+        self.command("device_add", driver="usb-storage", id="stick", bus="u.0", port=self.stick_port, drive="stick")
+        self.expect(r"sdb: QEMU.*")
+
+
+def run_disk(name, tmp):
+    m = DiskMachine(name, tmp)
+    try:
+        m.expect(r"%s: QEMU.*, started from here" % m.which)
+        m.at = 0
+        m.expect(r"sda: QEMU.*")
+        m.expect(".*/dev/%s2.*" % m.which, 40)
+        m.expect(m.which)
+        m.expect(hashlib.md5(m.boot).hexdigest() + ".*")
+        # The thread that deals with what is plugged in and the disk use the controller at the same time
+        m.expect("COPYING", 40)
+        for _ in range(3):
+            m.command("device_del", id="kbd")
+            m.expect(r"usb\d: QEMU USB Keyboard unplugged")
+            m.command("device_add", driver="usb-kbd", id="kbd", bus="u.0", port=m.kbd_port)
+            m.expect(r"input: event\d+: QEMU USB Keyboard keyboard")
+        m.at = 0
+        big = m.expect(r"([0-9a-f]{32}) +/big6", 60).group(1)
+        m.expect("COPIED")
+        m.plug()
+        m.type("ret")
+        m.expect("hello from the stick")
+        m.expect(big + ".*", 30)
+        m.expect(big + ".*", 30)
+        m.expect(r"usb: .*: can't read sector \d+ .*", 40)
+        m.expect("GOOD", 40)
+        m.expect("PULL")
+        m.command("device_del", id="stick")
+        m.expect(r"sdb1: unplugged while it was mounted")
+        m.type("ret")
+        m.expect("PULLED", 30)
+        # As if it came back with what it had
+        m.plug()
+        m.type("ret")
+        m.expect("hello from the stick")
+        m.expect("END")
+        m.process.wait(30)
+        if re.search("panic|controller error|has stopped|WRONG|the bad sector is not", m.text(), re.I):
+            raise Failed("the kernel complains")
+        for i in ("", "1", "6"):
+            if hashlib.md5(read_file(m.img, m.lba, "/big" + i)).hexdigest() != big:
+                raise Failed("/big%s is not on the disk" % i)
+        if hashlib.md5(read_file(m.stick, STICK_LBA, "/big")).hexdigest() != big:
+            raise Failed("/big is not on the stick")
+        check(m.img, m.lba, tmp)
+    finally:
+        m.close()
+
+
 def main():
-    names = sys.argv[1:] or list(CASES)
+    names = sys.argv[1:] or [*CASES, *DISKS]
     failed = []
     os.makedirs(OUT, exist_ok=True)
 
     def one(name):
         try:
-            run(name, tmp)
+            (run_disk if name in DISKS else run)(name, tmp)
             print("PASS usb/" + name, flush=True)
         except (Failed, OSError, ValueError, subprocess.SubprocessError) as e:
             print("FAIL usb/%s: %s" % (name, e), flush=True)

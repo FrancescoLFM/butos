@@ -69,6 +69,7 @@ typedef enum ata_status_t ata_status;
 #define ATA_REG_SECCOUNT1       0x08
 #define ATA_REG_CONTROL         0x00
 #define ATA_REG_ALTSTATUS       0x00
+#define ATA_CTRL_RESET          0x04
 #define ATA_REG_DEVADDRESS      0x01
 
 // Channels:
@@ -130,9 +131,8 @@ struct ata_drive_info
     char model[ATA_IDENT_MODEL_LEN];
 };
 
-void ata_channels_init(struct ata_channel *channel_ptr, uint8_t channel_n, struct pci_device_info *pci_dev);
-
-struct ata_drive *ata_drive_init(uint8_t channel_n, uint8_t drive_n, struct pci_device_info *pci_dev);
+/* The disk at that place of an IDE controller, NULL if there isn't one */
+struct ata_drive *ata_drive_init(uint8_t channel_n, uint8_t drive_n, const struct pci_func *ide);
 
 uint8_t ata_read(struct ata_drive *drive_ptr, uint8_t reg);
 uint16_t ata_read_word(struct ata_drive *drive_ptr, uint8_t reg);

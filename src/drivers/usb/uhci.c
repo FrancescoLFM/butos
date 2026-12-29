@@ -83,7 +83,7 @@ struct qh {
 
 #define FRAMES          1024
 #define LEVELS          8           /* 1, 2, 4... 128 ms */
-/* Of a control transfer: 4096 bytes, eight at a time, and the two ends */
+/* Of a control transfer: 4096 bytes, eight at a time, and the two ends. Bulk ones go in pieces */
 #define TDS_MAX         (USB_CONTROL_MAX / 8 + 2)
 
 struct uhci_pipe {
@@ -96,17 +96,25 @@ struct uhci_pipe {
     int stopped;
 };
 
+/* Transfers made of a list of TDs, one at a time */
+struct uhci_queue {
+    struct qh *qh;
+    struct td *tds;
+    struct usb_request setup;
+    int control;                    /* the last TD is the last stage, also after a short packet */
+    volatile int done;
+    int last;                       /* TD at the end; -1: nothing is under way */
+};
+
 struct uhci {
     struct usb_hc hc;
     uint16_t io;
     uint32_t *frames;
     /* Queues that are always there: one for each interval, each followed by that of the
-       next shorter one; after the first, which is in every frame, control transfers */
+       next shorter one; after the first, which is in every frame, those of the thread and the
+       polled ones */
     struct qh *skeleton;
-    struct qh *control;
-    struct td *tds;
-    volatile int done;
-    int last;                       /* TD at the end of the control transfer; -1: none is under way */
+    struct uhci_queue queues[2];
     struct uhci_pipe *pipes;
 };
 
@@ -176,37 +184,47 @@ static int td_error(uint32_t status)
     return status & TD_STALLED && !(status & (TD_BABBLE | TD_TIMEOUT | TD_BUFFER | TD_BITSTUFF)) ? -EPIPE : -EIO;
 }
 
-static int uhci_control(struct usb_dev *dev, const struct usb_request *req, void *buf)
+/* Has the controller do the TDs from 0 to last: 0 or -ETIMEDOUT */
+static int run(struct uhci *u, struct uhci_queue *q, int last, unsigned ms, int polled)
 {
-    static struct usb_request setup __aligned(16);
+    int r;
+
+    for (int i = 0; i < last; i++)
+        q->tds[i].link = virt_to_phys(&q->tds[i + 1]) | LINK_DEPTH;
+    q->tds[last].link = LINK_END;
+    q->done = 0;
+    q->last = last;
+    q->qh->element = virt_to_phys(&q->tds[0]);
+    r = usb_wait(&u->hc, &q->done, ms, polled);
+    q->last = -1;
+    q->qh->element = LINK_END;
+    /* It may be in the middle of the last one */
+    if (r)
+        usb_pause(2, polled);
+
+    return r;
+}
+
+static int uhci_control(struct usb_dev *dev, const struct usb_request *req, void *buf, int polled)
+{
     struct uhci *u = UHCI(dev->hc);
+    struct uhci_queue *q = &u->queues[polled];
     int in = req->type & USB_IN, n = 1, r;
     size_t len = req->length, done = 0;
 
-    setup = *req;
-    fill_td(&u->tds[0], dev, PID_SETUP, 0, 0, virt_to_phys(&setup), sizeof(setup), 0);
+    q->setup = *req;
+    q->control = 1;
+    fill_td(&q->tds[0], dev, PID_SETUP, 0, 0, virt_to_phys(&q->setup), sizeof(q->setup), 0);
     for (size_t at = 0; at < len; n++) {
         size_t chunk = MIN(len - at, (size_t) dev->mps0);
 
-        fill_td(&u->tds[n], dev, in ? PID_IN : PID_OUT, 0, n & 1, virt_to_phys(buf) + at, chunk, in ? TD_SHORT : 0);
+        fill_td(&q->tds[n], dev, in ? PID_IN : PID_OUT, 0, n & 1, virt_to_phys(buf) + at, chunk, in ? TD_SHORT : 0);
         at += chunk;
     }
-    fill_td(&u->tds[n], dev, in && len > 0 ? PID_OUT : PID_IN, 0, 1, 0, 0, TD_IOC);
-    for (int i = 0; i < n; i++)
-        u->tds[i].link = virt_to_phys(&u->tds[i + 1]) | LINK_DEPTH;
-    u->tds[n].link = LINK_END;
-
-    u->done = 0;
-    u->last = n;
-    u->control->element = virt_to_phys(&u->tds[0]);
-    r = usb_wait(&u->hc, &u->done, 1000);
-    u->last = -1;
-    u->control->element = LINK_END;
-    /* It may be in the middle of the last one */
-    if (r)
-        usb_msleep(2);
+    fill_td(&q->tds[n], dev, in && len > 0 ? PID_OUT : PID_IN, 0, 1, 0, 0, TD_IOC);
+    r = run(u, q, n, 1000, polled);
     for (int i = 0; i <= n; i++) {
-        uint32_t s = u->tds[i].status;
+        uint32_t s = q->tds[i].status;
 
         if (s & TD_ACTIVE) {
             /* What follows a short packet was skipped on purpose */
@@ -223,29 +241,72 @@ static int uhci_control(struct usb_dev *dev, const struct usb_request *req, void
     return (int) done;
 }
 
-/* Whether the control transfer has come to an end */
-static void check_control(struct uhci *u)
+static int uhci_bulk(struct usb_bulk *bulk, void *buf, size_t len, unsigned ms)
 {
-    if (u->last < 0 || u->done)
+    struct uhci *u = UHCI(bulk->dev->hc);
+    struct uhci_queue *q = &u->queues[1];
+    int in = bulk->address & USB_IN;
+    size_t done = 0;
+
+    q->control = 0;
+    while (done < len) {
+        size_t at = done;
+        int n = 0, r;
+
+        for (; at < len && n < TDS_MAX; n++) {
+            size_t chunk = MIN(len - at, (size_t) bulk->mps);
+
+            fill_td(&q->tds[n], bulk->dev, in ? PID_IN : PID_OUT, bulk->address & 0x0F, bulk->toggle ^ (n & 1),
+                    virt_to_phys(buf) + at, chunk, in ? TD_SHORT : 0);
+            at += chunk;
+        }
+        q->tds[n - 1].status |= TD_IOC;
+        r = run(u, q, n - 1, ms, 1);
+        for (int i = 0; i < n; i++) {
+            uint32_t s = q->tds[i].status;
+
+            if (s & TD_ACTIVE)
+                return r ? r : (int) done;      /* after a short packet */
+            if (s & TD_ERRORS)
+                return td_error(s);
+            bulk->toggle ^= 1;
+            done += TD_LENGTH(s);
+        }
+        if (done < at)
+            break;
+    }
+
+    return (int) done;
+}
+
+/* Whether the transfer has come to an end */
+static void check_queue(struct uhci *u, struct uhci_queue *q)
+{
+    if (q->last < 0 || q->done)
         return;
-    for (int i = 0; i <= u->last; i++) {
-        uint32_t s = u->tds[i].status;
+    for (int i = 0; i <= q->last; i++) {
+        uint32_t s = q->tds[i].status;
 
         if (s & TD_ACTIVE)
             return;
         if (s & TD_ERRORS)
             break;
-        if (i > 0 && i < u->last && TD_LENGTH(s) < TD_LENGTH(u->tds[i].token >> 21)) {
-            /* All there was: the queue has stopped here, on to the last stage */
-            if (u->tds[u->last].status & TD_ACTIVE) {
-                if ((u->control->element & ~0xFu) != virt_to_phys(&u->tds[u->last]))
-                    u->control->element = virt_to_phys(&u->tds[u->last]);
+        if (TD_LENGTH(s) >= TD_LENGTH(q->tds[i].token >> 21))
+            continue;
+        /* A short packet, all there was: the queue has stopped here */
+        if (!q->control)
+            break;
+        if (i > 0 && i < q->last) {
+            /* On to the last stage */
+            if (q->tds[q->last].status & TD_ACTIVE) {
+                if ((q->qh->element & ~0xFu) != virt_to_phys(&q->tds[q->last]))
+                    q->qh->element = virt_to_phys(&q->tds[q->last]);
                 return;
             }
             break;
         }
     }
-    u->done = 1;
+    q->done = 1;
     wake_up(&u->hc.wait);
 }
 
@@ -313,7 +374,8 @@ static void uhci_irq(struct usb_hc *hc)
     outw(u->io + USBSTS, status & STS_ALL);
     if (status & 0x18)
         printk("usb%d: controller error %x\n", hc->number, status);
-    check_control(u);
+    check_queue(u, &u->queues[0]);
+    check_queue(u, &u->queues[1]);
     for (struct uhci_pipe *p = u->pipes; p != NULL; p = p->next) {
         uint32_t s = p->td.status;
         int go_on;
@@ -340,6 +402,7 @@ static const struct usb_hc_ops uhci_ops = {
     .control = uhci_control,
     .pipe_open = uhci_pipe_open,
     .pipe_close = uhci_pipe_close,
+    .bulk = uhci_bulk,
     .irq = uhci_irq,
 };
 
@@ -347,19 +410,23 @@ static int setup(struct uhci *u)
 {
     uintptr_t frames = pmm_alloc_zero();
 
-    u->skeleton = aligned_kalloc(16, (LEVELS + 1) * sizeof(struct qh));
-    u->tds = aligned_kalloc(16, TDS_MAX * sizeof(struct td));
-    if (frames == 0 || u->skeleton == NULL || u->tds == NULL)
+    u->skeleton = aligned_kalloc(16, (LEVELS + 2) * sizeof(struct qh));
+    if (frames == 0 || u->skeleton == NULL)
         return -ENOMEM;
     u->frames = phys_to_virt(frames);
-    u->control = &u->skeleton[LEVELS];
-    for (int i = 0; i <= LEVELS; i++) {
-        struct qh *next = i == 0 ? u->control : &u->skeleton[i - 1];
+    for (int i = 0; i < LEVELS + 2; i++) {
+        struct qh *next = i == 0 ? &u->skeleton[LEVELS] : i < LEVELS ? &u->skeleton[i - 1] : &u->skeleton[i + 1];
 
         u->skeleton[i].element = LINK_END;
-        u->skeleton[i].next = virt_to_phys(next) | LINK_QH;
+        u->skeleton[i].next = i == LEVELS + 1 ? LINK_END : virt_to_phys(next) | LINK_QH;
     }
-    u->control->next = LINK_END;
+    for (int i = 0; i < 2; i++) {
+        u->queues[i].qh = &u->skeleton[LEVELS + i];
+        u->queues[i].last = -1;
+        u->queues[i].tds = aligned_kalloc(16, TDS_MAX * sizeof(struct td));
+        if (u->queues[i].tds == NULL)
+            return -ENOMEM;
+    }
     for (unsigned i = 0; i < FRAMES; i++) {
         int level = 0;
 
@@ -382,7 +449,6 @@ void uhci_attach(const struct pci_func *f)
         return;
     }
     u->io = (uint16_t) (bar & 0xFFE0);
-    u->last = -1;
     u->hc.ops = &uhci_ops;
     u->hc.pci = *f;
     u->hc.poll_ports = 1;

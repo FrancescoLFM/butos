@@ -117,6 +117,25 @@ void sched_idle(void)
     }
 }
 
+int sched_wait(int (*ready)(void), uint32_t timeout)
+{
+    uint32_t start = ticks;
+
+    while (!ready()) {
+        if (ticks - start >= timeout)
+            return -ETIMEDOUT;
+        irq_disable();
+        if (sched_has_ready()) {
+            schedule();
+            irq_enable();
+        } else {
+            __asm__ __volatile__ ("sti \n hlt" : : : "memory");
+        }
+    }
+
+    return 0;
+}
+
 int sleep_on(struct wait_queue *wq, uint32_t timeout)
 {
     uint32_t flags = irq_save();

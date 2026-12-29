@@ -1,0 +1,15 @@
+# The look of Xfce on butos: dark, with the colors of the mascot. theme.py has the palette and
+# makes all that is colored; art/ has the wallpaper and the icon
+version=1
+deps="gtk-engines gtksourceview hicolor-icon-theme"
+build() { :; }
+install() {
+    python3 "$RECIPES/butos-theme/theme.py" "$STAGING/usr/share/themes/Clearlooks/gtk-2.0/gtkrc" "$PKG"
+    mkdir -p "$PKG/usr/share/backgrounds/xfce"
+    cp "$RECIPES/butos-theme/art/butos.png" "$PKG/usr/share/backgrounds/xfce/"
+    for size in 24 48; do
+        mkdir -p "$PKG/usr/share/icons/hicolor/${size}x$size/apps"
+        cp "$RECIPES/butos-theme/art/icon-$size.png" "$PKG/usr/share/icons/hicolor/${size}x$size/apps/butos.png"
+    done
+}
+image() { ship_all; }

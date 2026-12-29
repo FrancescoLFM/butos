@@ -11,6 +11,7 @@ start_f
     
     mov     %bx, %si
     mov     $0x0E, %ah
+    mov     $7, %bx
 puts_loop:
     lodsb
     test    %al, %al
@@ -22,44 +23,22 @@ puts_exit:
     popa 
 end_f
 
-    .global htos
-.LC0:
-        .string "0123456789abcdef"
-htos:
-        mov     %sp, %si
-        movw    2(%si), %dx
-        mov     $3, %ax
-.L2:
-        # body del for loop
-        # buffer[2+i] <- num & 0xf
-        # i va da 3 a 0
-        mov     %dx, %si
-        shr     $4, %dx
-        and     $15, %si
-        mov     .LC0(%si), %cx
-        movb    %cl, hex_string+2(%eax)
-
-        sub     $1, %ax
-        jnb     .L2
-        mov     $hex_string, %ax
-        ret
-
     .global printh
-# dx = Number to convert
+# dx = Number to convert: four hexadecimal digits
 printh:
-start_f
-    push    %bx
-
-	push	%dx
-    call    htos
-    pop     %dx
-
-    mov     $hex_string, %bx
-    call    puts
-
-    pop     %bx
-end_f
-
-    .data
-hex_string:
-    .asciz  "0x0000"
+    pusha
+    mov     $4, %cx
+1:
+    rol     $4, %dx
+    mov     %dl, %al
+    and     $0x0F, %al
+    add     $'0', %al
+    cmp     $'9', %al
+    jbe     2f
+    add     $('a' - '9' - 1), %al
+2:
+    mov     $0x0E, %ah
+    int     $0x10
+    loop    1b
+    popa
+    ret

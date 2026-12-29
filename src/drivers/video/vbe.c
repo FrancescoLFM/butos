@@ -17,6 +17,8 @@
 #define VBE_GET_INFO        0x4F00
 #define VBE_GET_MODE_INFO   0x4F01
 #define VBE_SET_MODE        0x4F02
+#define VBE_DDC             0x4F15
+#define VBE_DDC_READ_EDID   1
 #define VBE_OK              0x004F
 #define VBE_USE_LFB         0x4000
 
@@ -193,6 +195,17 @@ static const struct fb_ops vbe_ops = {
     .set_mode = vbe_set_mode,
 };
 
+static void read_edid(struct fb_timing *t)
+{
+    struct bios_regs r = { .eax = VBE_DDC, .ebx = VBE_DDC_READ_EDID };
+
+    memset(bios_buffer(), 0, FB_EDID_SIZE);
+    if (vbe_call(&r))
+        printk("vbe: the BIOS doesn't read the EDID (0x%04x)\n", (unsigned) (r.eax & 0xFFFF));
+    else if (fb_parse_edid(bios_buffer(), t))
+        printk("vbe: the BIOS gave no usable EDID\n");
+}
+
 int vbe_probe(struct fb *fb)
 {
     /* The list may be in the buffer, which the next calls overwrite */
@@ -224,6 +237,7 @@ int vbe_probe(struct fb *fb)
         return 0;
     }
 
+    read_edid(&fb->panel);
     fb->name = "vesa";
     fb->ops = &vbe_ops;
     fb->phys = phys;

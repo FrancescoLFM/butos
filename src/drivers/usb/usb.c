@@ -1,4 +1,5 @@
 #include <drivers/usb/usb.h>
+#include <include/asm.h>
 #include <arch/cpu.h>
 #include <arch/idt.h>
 #include <arch/pit.h>
@@ -17,7 +18,7 @@
 #define TRIES               3
 #define POLL_MS             250     /* controllers with poll_ports */
 
-static const struct usb_driver *const drivers[] = { &hub_driver, &hid_driver };
+static const struct usb_driver *const drivers[] = { &hub_driver, &hid_driver, &storage_driver };
 
 static struct usb_hc *controllers;
 static struct usb_pipe *pipes;
@@ -40,10 +41,33 @@ void usb_msleep(unsigned ms)
 
 /* ---- for the controllers ---- */
 
-int usb_wait(struct usb_hc *hc, volatile int *done, unsigned ms)
+void usb_pause(unsigned ms, int polled)
 {
-    uint32_t flags = irq_save(), end = ticks + (ms * BUTOS_HZ + 999) / 1000 + 1;
+    if (!polled)
+        usb_msleep(ms);
+    else
+        for (uint32_t us = ms * 1000; us > 0; us--)
+            io_delay();
+}
 
+int usb_wait(struct usb_hc *hc, volatile int *done, unsigned ms, int polled)
+{
+    uint32_t flags, end;
+
+    if (polled) {
+        /* The clock may be stopped, with the interrupts. A delay and a look at the controller take
+           a microsecond, or a few */
+        for (uint32_t us = ms * 1000; !*done && us > 0; us--) {
+            flags = irq_save();
+            hc->ops->irq(hc);
+            irq_restore(flags);
+            if (!*done)
+                io_delay();
+        }
+        return *done ? 0 : -ETIMEDOUT;
+    }
+    flags = irq_save();
+    end = ticks + (ms * BUTOS_HZ + 999) / 1000 + 1;
     while (!*done && (int32_t) (end - ticks) > 0)
         sleep_on(&hc->wait, end - ticks);
     irq_restore(flags);
@@ -120,15 +144,15 @@ static void usb_irq(struct trapframe *tf)
             hc->ops->irq(hc);
 }
 
-/* For controllers without an interrupt line */
+/* For controllers without an interrupt line, and those whose interrupts don't get here: on some
+   boards the line the BIOS wrote is only right for who doesn't use the old interrupt controller */
 static void tick(void *arg)
 {
     static struct timer timer;
 
     (void) arg;
     for (struct usb_hc *hc = controllers; hc != NULL; hc = hc->next)
-        if (hc->irq == 0)
-            hc->ops->irq(hc);
+        hc->ops->irq(hc);
     timer_set(&timer, 1, tick, NULL);
 }
 
@@ -150,10 +174,10 @@ void usb_register(struct usb_hc *hc)
         irq_set_handler(hc->irq, usb_irq);
     } else {
         printk("no IRQ\n");
-        if (!ticking)
-            tick(NULL);
-        ticking = 1;
     }
+    if (!ticking)
+        tick(NULL);
+    ticking = 1;
 }
 
 /* ---- requests and descriptors ---- */
@@ -170,11 +194,18 @@ int usb_control(struct usb_dev *dev, uint8_t type, uint8_t request, uint16_t val
         return -EINVAL;
     if (!(type & USB_IN) && len > 0)
         memcpy(control_buf, buf, len);
-    r = dev->hc->ops->control(dev, &req, control_buf);
+    r = dev->hc->ops->control(dev, &req, control_buf, 0);
     if ((type & USB_IN) && r > 0)
         memcpy(buf, control_buf, (size_t) r);
 
     return r;
+}
+
+int usb_control_polled(struct usb_dev *dev, uint8_t type, uint8_t request, uint16_t value, uint16_t index)
+{
+    struct usb_request req = { type, request, value, index, 0 };
+
+    return dev->gone ? -ENODEV : dev->hc->ops->control(dev, &req, NULL, 1);
 }
 
 static int get_descriptor(struct usb_dev *dev, uint8_t type, uint8_t n, uint16_t lang, void *buf, size_t len)
@@ -261,6 +292,50 @@ void usb_pipe_close(struct usb_pipe *pipe)
         pipe->dev->hc->ops->pipe_close(pipe);
     kfree(pipe->buf);
     kfree(pipe);
+}
+
+int usb_bulk_open(struct usb_dev *dev, const struct usb_interface *iface, uint8_t direction, struct usb_bulk *bulk)
+{
+    const uint8_t *p = NULL;
+
+    while ((p = usb_find_desc(iface, USB_DESC_ENDPOINT, p)) != NULL) {
+        const struct usb_endpoint_desc *ep = (const struct usb_endpoint_desc *) p;
+        const uint8_t *next = p + p[0];
+
+        if (p[0] < 7 || (ep->address & USB_IN) != direction || (ep->attributes & 3) != 2)
+            continue;
+        memset(bulk, 0, sizeof(*bulk));
+        bulk->dev = dev;
+        bulk->address = ep->address;
+        bulk->mps = ep->mps & 0x7FF;
+        if (dev->speed == USB_SUPER && next + 3 <= iface->desc + iface->len && next[1] == USB_DESC_COMPANION)
+            bulk->burst = MIN(next[2], 15);
+        if (bulk->mps == 0 || bulk->mps > 1024 || dev->hc->ops->bulk == NULL)
+            return -EINVAL;
+        return dev->hc->ops->bulk_open != NULL ? dev->hc->ops->bulk_open(bulk) : 0;
+    }
+
+    return -ENODEV;
+}
+
+int usb_bulk(struct usb_bulk *bulk, void *buf, size_t len, unsigned ms)
+{
+    if (len == 0 || len > USB_BULK_MAX)
+        return -EINVAL;
+
+    return bulk->dev->gone ? -ENODEV : bulk->dev->hc->ops->bulk(bulk, buf, len, ms);
+}
+
+int usb_bulk_clear(struct usb_bulk *bulk)
+{
+    struct usb_dev *dev = bulk->dev;
+    int r = usb_control_polled(dev, USB_ENDPOINT, USB_CLEAR_FEATURE, 0, bulk->address);
+
+    bulk->toggle = 0;
+    if (r >= 0 && dev->hc->ops->bulk_reset != NULL)
+        r = dev->hc->ops->bulk_reset(bulk);
+
+    return r < 0 ? r : 0;
 }
 
 /* ---- devices ---- */
@@ -697,6 +772,11 @@ static void walk(struct usb_dev *dev, void (*fn)(struct usb_dev *, void *), void
     fn(dev, arg);
     for (int i = 0; i < dev->nports; i++)
         walk(dev->children[i], fn, arg);
+}
+
+int usb_present(void)
+{
+    return controllers != NULL;
 }
 
 void usb_for_each(void (*fn)(struct usb_dev *, void *), void *arg)

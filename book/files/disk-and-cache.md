@@ -27,7 +27,7 @@ One thing would surprise who knows other kernels: after giving the command, buto
 
 ## Block devices
 
-Above the driver there is a small layer, `src/fs/blk.c`, that gives a name to each disk and to each partition: `hda` is the whole disk, `hda2` its second partition. A partition is just an interval: the number of its first sector is added to every request. File systems see an array that begins from 0.
+Above the driver there is a small layer, `src/fs/blk.c`, that gives a name to each disk and to each partition: `hda` is the whole disk, `hda2` its second partition; USB disks are `sda`, `sdb` and so on, and they come and go. A partition is just an interval: the number of its first sector is added to every request. File systems see an array that begins from 0.
 
 ## The cache
 

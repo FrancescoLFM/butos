@@ -14,6 +14,27 @@
 #define FBIOBLANK           0x4611  /* int FB_BLANK_* */
 /* Butos: the modes of the card. index is given, the rest returned; EINVAL past the last one */
 #define FBIO_GETMODE        0x46F0  /* struct fb_modeinfo * */
+/* Butos: rectangles inside the screen, drawn when the call returns. If fb_fix_screeninfo.accel
+   isn't FB_ACCEL_NONE the card does it, else the processor, and mmap is as fast or faster */
+#define FBIO_FILLRECT       0x46F1  /* const struct fb_fillrect * */
+#define FBIO_COPYAREA       0x46F2  /* const struct fb_copyarea * */
+/* Butos: int, whether the card draws. Only root; ENODEV without a driver for the card. With
+   FB_ACCEL_IF_TESTED also if the driver has never been tried on such a card */
+#define FBIO_ACCEL          0x46F3
+#define FB_ACCEL_IF_TESTED  2
+/*
+ * Butos: the shadow, a copy of the screen in ordinary memory, with the same layout. A program draws
+ * there, which is fast also to read, and says what has changed: the card fetches it, while the
+ * program goes on. It is mapped at this offset of the device, as many bytes as the lines
+ * of the screen take; ENODEV if the card can't do it: then a program has its own, and copies.
+ * What is uploaded may show later than what is written to the screen in other ways,
+ * except for FBIO_FILLRECT and FBIO_COPYAREA, which wait for it.
+ */
+#define FB_SHADOW_OFFSET    0x40000000
+#define FBIO_UPLOAD         0x46F4  /* const struct fb_upload * */
+
+#define FB_ACCEL_NONE       0
+#define FB_ACCEL_BUTOS      0xB0
 
 /* Color maps: ENOTTY, colors are always direct */
 #define FBIOGETCMAP             0x4604  /* struct fb_cmap * */
@@ -84,7 +105,9 @@ struct fb_var_screeninfo {
     unsigned int height;            /* mm, unknown: 0xFFFFFFFF */
     unsigned int width;
     unsigned int accel_flags;
-    unsigned int pixclock;          /* timings: not used, always 0 */
+    /* Timings, to know the refresh rate: they can't be set. The clock is in picoseconds, 0 if it
+       isn't known */
+    unsigned int pixclock;
     unsigned int left_margin;
     unsigned int right_margin;
     unsigned int upper_margin;
@@ -103,6 +126,36 @@ struct fb_modeinfo {
     unsigned int xres;
     unsigned int yres;
     unsigned int bits_per_pixel;
+};
+
+struct fb_fillrect {
+    unsigned int dx;
+    unsigned int dy;
+    unsigned int width;
+    unsigned int height;
+    unsigned int color;             /* a pixel, as in memory */
+    unsigned int rop;               /* 0: copy, there is no other */
+};
+
+struct fb_copyarea {
+    unsigned int dx;
+    unsigned int dy;
+    unsigned int width;
+    unsigned int height;
+    unsigned int sx;
+    unsigned int sy;
+};
+
+struct fb_rect {
+    unsigned int x;
+    unsigned int y;
+    unsigned int width;
+    unsigned int height;
+};
+
+struct fb_upload {
+    unsigned int count;
+    const struct fb_rect *rects;    /* not empty */
 };
 
 struct fb_cmap {

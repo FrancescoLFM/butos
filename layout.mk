@@ -26,6 +26,9 @@ ROOT_LBA        = $(shell echo $$(( $(KERNEL_LBA) + $(KERNEL_SECTORS) )))
 ROOT_MB        ?= 512
 ROOT_SECTORS    = $(shell echo $$(( $(ROOT_MB) * 2048 )))
 
+# Signature of the disk, in the MBR: different for each kernel
+DISK_ID         = $(shell cksum < $(KERNEL_BIN) | cut -d' ' -f1)
+
 # Real-mode load windows (addresses in init/include/macro.s): stage 2 goes
 # at 0x7E00 below the kernel buffer at 0xF000, the kernel from 0xF000 up to
 # the EBDA at 0x9FC00.

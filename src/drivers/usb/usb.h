@@ -13,6 +13,11 @@
  * Everything that waits runs in one kernel thread, "usb": probing, removing and
  * control transfers. Data comes from interrupt endpoints, through a callback
  * called by the interrupt handler.
+ *
+ * Disks are the exception: filesystems don't sleep, so what they need (bulk
+ * transfers, and the requests that get an endpoint out of an error) is "polled":
+ * it runs in whoever asks for it, which waits in a loop. It may come between
+ * two sleeps of the thread, so the controllers keep its state apart.
  */
 
 #define USB_PORTS_MAX       64      /* of a controller; hubs have at most 15 */
@@ -20,6 +25,7 @@
 #define USB_IFACES_MAX      8
 #define USB_DEPTH_MAX       6       /* a hub on a root port is at 1 */
 #define USB_CONTROL_MAX     4096    /* bytes of data in a control transfer */
+#define USB_BULK_MAX        65536   /* and in a bulk one */
 
 enum usb_speed { USB_LOW, USB_FULL, USB_HIGH, USB_SUPER };
 
@@ -52,8 +58,10 @@ struct usb_request {
 #define USB_DESC_STRING     3
 #define USB_DESC_INTERFACE  4
 #define USB_DESC_ENDPOINT   5
+#define USB_DESC_COMPANION  0x30    /* of an endpoint, super speed */
 
 #define USB_CLASS_HID       0x03
+#define USB_CLASS_STORAGE   0x08
 #define USB_CLASS_HUB       0x09
 
 struct usb_device_desc {
@@ -108,6 +116,15 @@ struct usb_pipe {
     volatile int halted;        /* by the device: the thread will start it again */
 };
 
+/* A bulk endpoint. Whoever has it transfers something now and then */
+struct usb_bulk {
+    struct usb_dev *dev;
+    uint8_t address;            /* with USB_IN */
+    uint8_t burst;              /* packets one after the other, less one: super speed */
+    uint16_t mps;
+    int toggle;                 /* of the next packet, for controllers that don't remember it */
+};
+
 struct usb_driver {
     const char *name;
     /* 0 if it takes the interface. *priv is given back to remove */
@@ -160,9 +177,16 @@ struct usb_hc_ops {
     int (*set_hub)(struct usb_dev *, int nports, int think_time);
     void (*release)(struct usb_dev *);
     /* Bytes of data transferred or -errno: -EPIPE if refused. buf doesn't cross a page */
-    int (*control)(struct usb_dev *, const struct usb_request *, void *buf);
+    int (*control)(struct usb_dev *, const struct usb_request *, void *buf, int polled);
     int (*pipe_open)(struct usb_pipe *);
     void (*pipe_close)(struct usb_pipe *);
+    /* For controllers that have to know of the endpoint, may be NULL */
+    int (*bulk_open)(struct usb_bulk *);
+    /* Always polled. Bytes transferred, fewer if the device sends a short packet, or -errno. buf is
+       contiguous in physical memory, at most USB_BULK_MAX bytes */
+    int (*bulk)(struct usb_bulk *, void *buf, size_t len, unsigned ms);
+    /* The device starts again from its first packet; polled. May be NULL */
+    int (*bulk_reset)(struct usb_bulk *);
     void (*irq)(struct usb_hc *);
 };
 
@@ -187,6 +211,14 @@ struct usb_hc {
 /* Sends a control request: bytes transferred or -errno. In the thread */
 int usb_control(struct usb_dev *, uint8_t type, uint8_t request, uint16_t value, uint16_t index, void *buf,
                 size_t len);
+/* A request without data, polled */
+int usb_control_polled(struct usb_dev *, uint8_t type, uint8_t request, uint16_t value, uint16_t index);
+/* The first bulk endpoint of the interface in that direction (USB_IN or 0): 0 or -errno. In the thread */
+int usb_bulk_open(struct usb_dev *, const struct usb_interface *, uint8_t direction, struct usb_bulk *);
+/* As in usb_hc_ops */
+int usb_bulk(struct usb_bulk *, void *buf, size_t len, unsigned ms);
+/* After an error: both sides start again */
+int usb_bulk_clear(struct usb_bulk *);
 /* The next descriptor of that type among those of the interface, after prev (NULL: the first) */
 const uint8_t *usb_find_desc(const struct usb_interface *, uint8_t type, const uint8_t *prev);
 /* Opens the first interrupt IN endpoint of the interface: NULL if there is none */
@@ -202,7 +234,7 @@ void usb_msleep(unsigned ms);
 void usb_port_event(struct usb_hc *, struct usb_dev *hub, int port, int status, struct usb_dev **slot);
 void usb_remove(struct usb_dev *);
 
-extern const struct usb_driver hub_driver, hid_driver;
+extern const struct usb_driver hub_driver, hid_driver, storage_driver;
 /* Things that their interrupt handlers left to the thread */
 void hub_work(void);
 void hid_work(void);
@@ -210,8 +242,11 @@ void hid_work(void);
 /* ---- for the drivers of controllers ---- */
 
 void usb_register(struct usb_hc *);
-/* Sleeps until *done, which irq sets before wake_up(&hc->wait): 0, or -ETIMEDOUT */
-int usb_wait(struct usb_hc *, volatile int *done, unsigned ms);
+/* Until *done, which irq sets before wake_up(&hc->wait): 0, or -ETIMEDOUT. Sleeps, or calls irq over
+   and over if polled */
+int usb_wait(struct usb_hc *, volatile int *done, unsigned ms, int polled);
+/* usb_msleep, or a loop */
+void usb_pause(unsigned ms, int polled);
 /* Milliseconds between two packets of a pipe: a power of two, at most max */
 unsigned usb_interval(const struct usb_pipe *, unsigned max);
 /* A packet, or an error (-EPIPE: refused by the device). 0 if the pipe must not go on */
@@ -228,6 +263,8 @@ void xhci_attach(const struct pci_func *);
 
 /* Finds the controllers. Before the first process, interrupts disabled */
 void usb_init(void);
+/* Whether there are controllers */
+int usb_present(void);
 /* Calls fn for each device, in the order they are in the tree */
 void usb_for_each(void (*fn)(struct usb_dev *, void *), void *arg);
 
