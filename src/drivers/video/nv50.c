@@ -15,8 +15,8 @@
  * but for uploads.
  *
  * Uploads are copies from the shadow, a copy of the screen in ordinary memory (fb.h), which
- * the card reads by itself. It is the only memory of the computer in its page tables, and
- * read-only. Nobody waits for them: if the shadow changes meanwhile, whoever changed it asks for
+ * the card reads by itself. It is the only memory of the computer in its page tables, read-only
+ * unless that doesn't work. Nobody waits for them: if the shadow changes meanwhile, whoever changed it asks for
  * another upload.
  */
 
@@ -55,6 +55,7 @@
 #define PFB_VRAM_SIZE       0x10020C
 #define PFB_VRAM_KIND       0x100714
 #define PFB_TLB_FLUSH       0x100C80
+#define PFB_SCRATCH         0x100C08    /* page of ordinary memory that M2MF may read, in units of 256 bytes */
 #define PFB_TRAP_INDEX      0x100C90
 #define PFB_TRAP_DATA       0x100C94
 #define PGRAPH_INTR         0x400100
@@ -68,6 +69,7 @@
 #define PGRAPH_STATUS       0x400700
 #define PGRAPH_TRAP_ADDRESS 0x400704
 #define PGRAPH_TRAP_VALUE   0x400708
+#define PGRAPH_M2MF_TRAP    0x406800
 #define PRAMIN              0x700000
 #define USER(n)             (0xC00000 + (n) * 0x2000)
 #define USER_IB_GET         0x88
@@ -91,10 +93,12 @@
 #define CH_DMA_PUSH         0x0E020
 #define CH_2D               0x0E040
 #define CH_M2MF             0x0E050
+#define CH_DMA_NOTIFY       0x0E060
 #define AREA_RAMFC          0x10000
 #define AREA_CACHE          0x11000
 #define AREA_LIST           0x12000
 #define AREA_FENCE          0x13000
+#define AREA_NOTIFY         0x13100     /* 32 bytes */
 #define AREA_IB             0x14000
 #define AREA_PUSH           0x18000
 #define AREA_PAGE_TABLE     0x20000     /* 8192 pages of 64 KiB */
@@ -122,6 +126,7 @@
 
 /* Any number will do */
 #define NAME_DMA_ALL        0xBEEF0201u
+#define NAME_DMA_NOTIFY     0xBEEF0301u
 #define NAME_2D             0x0000502Du
 #define NAME_M2MF           0x00005039u
 
@@ -562,13 +567,17 @@ static int start_pgraph(uint32_t *context_size)
     return 0;
 }
 
-/* Pages of ordinary memory, present, read-only, kept coherent with the caches of the processor */
-static void map_ram(uint32_t address, uintptr_t phys, uint32_t size)
+/* Whether the card reads ordinary memory, and how it is mapped for it */
+enum { NO_UPLOADS, UPLOADS_READ_ONLY, UPLOADS_WRITABLE };
+
+/* Pages of ordinary memory, present, kept coherent with the caches of the processor */
+static void map_ram(uint32_t address, uintptr_t phys, uint32_t size, int uploads)
 {
+    uint32_t flags = (2 << 4) | 1 | (uploads == UPLOADS_READ_ONLY ? 1 << 3 : 0);
     uint32_t entry = AREA_RAM_TABLE + (address - VM_RAM) / PAGE_SIZE * 8;
 
     for (uint32_t i = 0; i < size; i += PAGE_SIZE, entry += 8)
-        area_wr(entry, (phys + i) | (1 << 3) | (2 << 4) | 1);
+        area_wr(entry, (phys + i) | flags);
 }
 
 static void write_channel(struct fb *fb, uint32_t context_size, uint32_t vram, int uploads)
@@ -596,15 +605,20 @@ static void write_channel(struct fb *fb, uint32_t context_size, uint32_t vram, i
         /* A table of pages of 4 KiB, for 32 MiB */
         area_wr(CH_PAGE_DIR + VM_RAM / VM_SIZE * 8, (area + AREA_RAM_TABLE) | 0x60 | 3);
         area_wr(CH_PAGE_DIR + VM_RAM / VM_SIZE * 8 + 4, 0);
-        map_ram(VM_RAM, virt_to_phys((const void *) test_ram), sizeof(test_ram));
-        map_ram(VM_SHADOW, virt_to_phys(fb->shadow), fb->shadow_size);
+        map_ram(VM_RAM, virt_to_phys((const void *) test_ram), sizeof(test_ram), uploads);
+        map_ram(VM_SHADOW, virt_to_phys(fb->shadow), fb->shadow_size, uploads);
     }
 
     write_dma(CH_DMA_ALL, 0x00080000);
     write_dma(CH_DMA_PUSH, 0x00040000);
+    /* This one is video memory without page tables */
+    area_wr(CH_DMA_NOTIFY, 0x0019003D);
+    area_wr(CH_DMA_NOTIFY + 4, area + AREA_NOTIFY + 31);
+    area_wr(CH_DMA_NOTIFY + 8, area + AREA_NOTIFY);
     area_wr(CH_2D, CLASS_2D);
     area_wr(CH_M2MF, CLASS_M2MF);
     add_object(NAME_DMA_ALL, CH_DMA_ALL, 0);
+    add_object(NAME_DMA_NOTIFY, CH_DMA_NOTIFY, 0);
     add_object(NAME_2D, CH_2D, 1);
     add_object(NAME_M2MF, CH_M2MF, 1);
 
@@ -679,8 +693,10 @@ static int upload_test(void)
     method(M_OBJECT, 1);
     data(NAME_M2MF);
     method(MM_DMA, 3);
-    for (int i = 0; i < 3; i++)
-        data(NAME_DMA_ALL);
+    /* It writes there after every copy, also if nobody asks */
+    data(NAME_DMA_NOTIFY);
+    data(NAME_DMA_ALL);
+    data(NAME_DMA_ALL);
     method(MM_SRC_LINEAR, 1);
     data(1);
     method(MM_DST_LINEAR, 1);
@@ -723,6 +739,9 @@ static void report(const char *what, int err)
            rd(PGRAPH_INTR), rd(PGRAPH_TRAP), rd(PGRAPH_DATA_ERROR), rd(PGRAPH_STATUS),
            rd(PGRAPH_TRAP_ADDRESS), rd(PGRAPH_TRAP_VALUE));
     printk("nv50: context status %08x current %08x\n", rd(PGRAPH_CTX_STATUS), rd(PGRAPH_CTX_CURRENT));
+    if (rd(PGRAPH_TRAP) & 2)
+        printk("nv50: copy trap %08x: %08x %08x %08x %08x\n", rd(PGRAPH_M2MF_TRAP), rd(PGRAPH_M2MF_TRAP + 4),
+               rd(PGRAPH_M2MF_TRAP + 8), rd(PGRAPH_M2MF_TRAP + 12), rd(PGRAPH_M2MF_TRAP + 16));
     if (rd(PFB_TRAP_INDEX) & 0x80000000) {
         uint32_t index = rd(PFB_TRAP_INDEX) & 0x00FFFFFF;
 
@@ -802,6 +821,10 @@ static int start(struct fb *fb, int uploads)
     (void) rd(PMC_ENABLE);
     wr(PMC_ENABLE, rd(PMC_ENABLE) | PMC_PFIFO | PMC_PGRAPH);
     (void) rd(PMC_ENABLE);
+    /* Without this it doesn't tell which address was wrong */
+    wr(PFB_TRAP_INDEX, card.chipset > 0xA0 ? 0x000D0FFF : 0x001D07FF);
+    if (uploads)
+        wr(PFB_SCRATCH, virt_to_phys((const void *) test_ram) >> 8);
     card.units = rd(PUNITS);
     card.gddr5 = (rd(PFB_VRAM_KIND) & 7) == 4;
     printk("nv50: units %08x, screen at %08x, channel at %08x\n", card.units, screen, area);
@@ -873,17 +896,19 @@ out:
 
 static int nv50_start(struct fb *fb)
 {
-    int uploads = fb->shadow != NULL && fb->shadow_size <= VM_RAM + VM_RAM_SIZE - VM_SHADOW, err;
+    static const char *const how[] = { "without uploads", "", "with writable memory" };
+    int can = fb->shadow != NULL && fb->shadow_size <= VM_RAM + VM_RAM_SIZE - VM_SHADOW;
+    int uploads = can ? UPLOADS_READ_ONLY : NO_UPLOADS, err;
 
     /* So that it can read memory by itself */
     if (uploads)
         pci_func_write_word(&function, PCI_COMMAND,
                             (uint16_t) (pci_func_read(&function, PCI_COMMAND) | PCI_CMD_MASTER));
     err = start(fb, uploads);
-    if (uploads && (err == -EIO || err == -ETIMEDOUT)) {
-        printk("nv50: again, without uploads\n");
-        uploads = 0;
-        err = start(fb, 0);
+    while (uploads != NO_UPLOADS && (err == -EIO || err == -ETIMEDOUT)) {
+        uploads = uploads == UPLOADS_READ_ONLY ? UPLOADS_WRITABLE : NO_UPLOADS;
+        printk("nv50: again, %s\n", how[uploads]);
+        err = start(fb, uploads);
     }
     fb->uploads = !err && uploads;
 

@@ -64,7 +64,8 @@ kernel keeps a copy of the screen in memory, the shadow, which programs map at
 to fetch. It does it by itself, while the program goes on. If a pixel changes before
 the card has read it, nothing is lost: whoever changed it asks for another upload.
 
-The card can read the shadow and nothing else of the memory, and can't write there. Without such a
+The card can reach the shadow and nothing else of the memory, and only to read it (unless it
+refuses to, then the driver tries with writable pages: `dmesg` tells). Without such a
 card there is no shadow (`ENODEV`), and programs copy as before.
 
 `nv50.c` is for the GeForce 8 to 300 and the Quadros of those years (chips 84 to A8, not those
