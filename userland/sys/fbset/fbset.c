@@ -6,6 +6,7 @@
  *   fbset [-d device] WIDTHxHEIGHT[xBPP]   sets a mode; the console follows
  *   fbset [-d device] -t                   test card, until Enter
  *   fbset [-d device] -a on|off            whether the card draws by itself (root)
+ *   fbset [-d device] -a auto              on, if the driver was tried on such a card
  *   fbset [-d device] -a test              checks what it draws, and how fast it is
  */
 #include <err.h>
@@ -13,6 +14,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -26,7 +28,7 @@ static struct fb_fix_screeninfo fix;
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: fbset [-d device] [-l | -t | -a on|off|test | WIDTHxHEIGHT[xBPP]]\n");
+    fprintf(stderr, "usage: fbset [-d device] [-l | -t | -a on|off|auto|test | WIDTHxHEIGHT[xBPP]]\n");
     exit(2);
 }
 
@@ -258,8 +260,80 @@ static double speed(int fd, int what)
     return n * (double) var.xres * (var.yres - (what ? 16 : 0)) / t / 1e6;
 }
 
+/* The shadow, NULL if there isn't */
+static unsigned char *map_shadow(int fd)
+{
+    void *p = mmap(NULL, fix.line_length * var.yres, PROT_READ | PROT_WRITE, MAP_SHARED, fd, FB_SHADOW_OFFSET);
+
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static void upload(int fd, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    struct fb_rect r = { x, y, w, h };
+    struct fb_upload u = { 1, &r };
+
+    if (ioctl(fd, FBIO_UPLOAD, &u))
+        err(1, "upload");
+}
+
+/* The whole shadow, then a part of it that has changed meanwhile */
+static unsigned check_upload(int fd, unsigned char *shadow)
+{
+    enum { X = 33, Y = 21, W = 301, H = 207 };
+    unsigned wrong = 0, bytes = var.bits_per_pixel / 8, size = fix.line_length * var.yres;
+
+    for (unsigned turn = 0; turn < 2; turn++) {
+        for (unsigned i = 0; i < size; i++)
+            shadow[i] = (unsigned char) (i * 7 + i / 4099 + turn * 85);
+        if (turn == 0)
+            upload(fd, 0, 0, var.xres, var.yres);
+        else
+            upload(fd, X, Y, W, H);
+        /* Waits for it */
+        copy(fd, 0, 0, 0, 0, 1, 1);
+        for (unsigned y = 0; y < H + 40; y++)
+            for (unsigned x = 0; x < (W + 40) * bytes; x++) {
+                unsigned i = y * fix.line_length + x;
+                int in = turn == 0 || (x >= X * bytes && x < (X + W) * bytes && y >= Y && y < Y + H);
+
+                /* What was there before is that of the other turn */
+                wrong += mem[i] != (unsigned char) (shadow[i] - (in ? 0 : 85));
+            }
+    }
+
+    return wrong;
+}
+
+static void test_upload(int fd, unsigned char *shadow, double *speed, double *busy)
+{
+    double start = now(), t;
+    unsigned n = 0;
+
+    do {
+        upload(fd, 0, 0, var.xres, var.yres);
+        n++;
+        t = now() - start;
+    } while (t < 1);
+    copy(fd, 0, 0, 0, 0, 1, 1);
+    *speed = n * (double) var.xres * var.yres / t / 1e6;
+
+    /* When the card has nothing else to do, how long the program has to wait */
+    *busy = 0;
+    for (unsigned i = 0; i < 50; i++) {
+        memset(shadow, (int) i * 5, fix.line_length * var.yres);
+        start = now();
+        upload(fd, 0, 0, var.xres, var.yres);
+        *busy += now() - start;
+        copy(fd, 0, 0, 0, 0, 1, 1);
+    }
+    *busy *= 1e6 / 50;
+}
+
 static void accel(int fd, const char *what)
 {
+    double uploads = 0, busy = 0;
+    unsigned char *shadow;
     unsigned wrong;
     double fills, copies;
     int tty;
@@ -267,6 +341,12 @@ static void accel(int fd, const char *what)
     if (!strcmp(what, "on") || !strcmp(what, "off")) {
         if (ioctl(fd, FBIO_ACCEL, !strcmp(what, "on")))
             err(1, "can't change who draws (see dmesg)");
+        return;
+    }
+    if (!strcmp(what, "auto")) {
+        /* Nothing to say when there is no such card */
+        if (ioctl(fd, FBIO_ACCEL, FB_ACCEL_IF_TESTED) && errno != ENODEV)
+            err(1, "the card doesn't draw (see dmesg)");
         return;
     }
     if (strcmp(what, "test"))
@@ -280,6 +360,11 @@ static void accel(int fd, const char *what)
     wrong = check(fd);
     fills = speed(fd, 0);
     copies = speed(fd, 1);
+    shadow = map_shadow(fd);
+    if (shadow != NULL) {
+        wrong += check_upload(fd, shadow);
+        test_upload(fd, shadow, &uploads, &busy);
+    }
     if (tty >= 0) {
         ioctl(tty, KDSETMODE, KD_TEXT);
         close(tty);
@@ -288,6 +373,11 @@ static void accel(int fd, const char *what)
     get_info(fd);
     printf("%s: %u wrong pixels, fill %.0f, copy %.0f million pixels per second\n",
            fix.accel == FB_ACCEL_NONE ? "processor" : "card", wrong, fills, copies);
+    if (shadow != NULL)
+        printf("upload from memory %.0f million pixels per second, %.0f us of the program for a screen\n",
+               uploads, busy);
+    else
+        printf("no upload from memory\n");
     if (wrong != 0)
         exit(1);
 }

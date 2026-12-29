@@ -6,6 +6,7 @@
 #include <arch/uaccess.h>
 #include <drivers/pci.h>
 #include <mm/pmm.h>
+#include <mm/vmm.h>
 #include <proc/cred.h>
 #include <libs/print.h>
 #include <libs/string.h>
@@ -46,6 +47,24 @@ void fb_set_channels(struct fb_mode *m)
 
 /* ---- drawing ---- */
 
+/* No more than the largest screen needs, and not on a small computer */
+#define SHADOW_MAX  (16u << 20)
+
+static void make_shadow(struct fb *fb)
+{
+    size_t size = ALIGN_DOWN(MIN(fb->size, SHADOW_MAX), PAGE_SIZE);
+    uintptr_t phys;
+
+    if (fb->shadow != NULL || fb->accel->upload == NULL || pmm_free_frames() < size / PAGE_SIZE * 8)
+        return;
+    phys = pmm_alloc_contig(size / PAGE_SIZE);
+    if (phys == 0)
+        return;
+    fb->shadow = phys_to_virt(phys);
+    fb->shadow_size = size;
+    memset(fb->shadow, 0, size);
+}
+
 static int set_accel(struct fb *fb, int on)
 {
     uint32_t flags;
@@ -55,6 +74,7 @@ static int set_accel(struct fb *fb, int on)
         return on ? -ENODEV : 0;
     flags = irq_save();
     if (on && !fb->accel_on) {
+        make_shadow(fb);
         err = fb->accel->start(fb);
         fb->accel_on = !err;
     } else if (!on && fb->accel_on) {
@@ -118,6 +138,36 @@ void fb_copy(struct fb *fb, uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, 
         memmove((void *) (fb->mem + (dy + y) * pitch + dx * bytes),
                 (void *) (fb->mem + (sy + y) * pitch + sx * bytes), w * bytes);
     }
+}
+
+static void copy_shadow(struct fb *fb, const struct fb_rect *r)
+{
+    uint32_t bytes = (fb->mode.bpp + 7) / 8, pitch = fb->mode.pitch, offset = r->y * pitch + r->x * bytes;
+
+    for (uint32_t i = 0; i < r->height; i++, offset += pitch)
+        memcpy((void *) (fb->mem + offset), fb->shadow + offset, r->width * bytes);
+}
+
+void fb_upload(struct fb *fb, const struct fb_rect *rects, size_t n)
+{
+    struct fb_rect all = { 0, 0, fb->mode.xres, MIN(fb->mode.yres, fb->shadow_size / fb->mode.pitch) };
+    uint32_t flags = irq_save();
+    int done = 0;
+
+    if (fb->accel_on && fb->uploads) {
+        fb->accel_on = 0;
+        done = !fb->accel->upload(fb, rects, n);
+        fb->accel_on = done;
+        if (!done) {
+            fb->accel->stop(fb);
+            /* The previous ones may be lost too */
+            rects = &all;
+            n = 1;
+        }
+    }
+    irq_restore(flags);
+    for (size_t i = 0; !done && i < n; i++)
+        copy_shadow(fb, &rects[i]);
 }
 
 static int switch_mode(struct fb *fb, const struct fb_mode *m)
@@ -252,6 +302,15 @@ static ssize_t fb_write(struct file *f, const void *buf, size_t n, off_t *pos)
 static int fb_mmap(struct file *f, off_t off, size_t len, uintptr_t *phys)
 {
     (void) f;
+    if (off >= FB_SHADOW_OFFSET) {
+        off -= FB_SHADOW_OFFSET;
+        if (fb0->shadow == NULL)
+            return -ENODEV;
+        if ((size_t) off >= fb0->shadow_size || len > fb0->shadow_size - (size_t) off)
+            return -EINVAL;
+        *phys = virt_to_phys(fb0->shadow) + (uintptr_t) off;
+        return 0;
+    }
     if ((size_t) off >= fb0->size || len > fb0->size - (size_t) off)
         return -EINVAL;
     *phys = fb0->phys + (uintptr_t) off;
@@ -341,6 +400,30 @@ static int inside(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     return x <= m->xres && w <= m->xres - x && y <= m->yres_virtual && h <= m->yres_virtual - y;
 }
 
+static int upload(const struct fb_upload *u)
+{
+    struct fb_rect rects[8];
+    unsigned n;
+
+    if (fb0->shadow == NULL)
+        return -ENODEV;
+    for (unsigned done = 0; done < u->count; done += n) {
+        n = MIN(u->count - done, (unsigned) ARR_SIZE(rects));
+        if (copy_from_user(rects, u->rects + done, n * sizeof(rects[0])))
+            return -EFAULT;
+        for (unsigned i = 0; i < n; i++) {
+            const struct fb_rect *r = &rects[i];
+
+            if (r->width == 0 || r->height == 0 || !inside(r->x, r->y, r->width, r->height) ||
+                r->y + r->height > fb0->shadow_size / fb0->mode.pitch)
+                return -EINVAL;
+        }
+        fb_upload(fb0, rects, n);
+    }
+
+    return 0;
+}
+
 static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
 {
     void *user = (void *) arg;
@@ -349,13 +432,14 @@ static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
     struct fb_modeinfo info;
     struct fb_fillrect fill;
     struct fb_copyarea copy;
+    struct fb_upload up;
     struct fb_mode m;
     int err;
 
     /* A reader may look, only a writer may change what is on the screen */
     if ((f->flags & O_ACCMODE) == O_RDONLY &&
         (request == FBIOPUT_VSCREENINFO || request == FBIOPAN_DISPLAY || request == FBIO_ACCEL ||
-         request == FBIO_FILLRECT || request == FBIO_COPYAREA))
+         request == FBIO_FILLRECT || request == FBIO_COPYAREA || request == FBIO_UPLOAD))
         return -EACCES;
     switch (request) {
     case FBIOGET_VSCREENINFO:
@@ -389,7 +473,13 @@ static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
         /* A card that is stuck may take the whole machine with it */
         if (!is_root())
             return -EPERM;
+        if (arg == FB_ACCEL_IF_TESTED && !fb0->accel_tested)
+            return -ENODEV;
         return set_accel(fb0, arg != 0);
+    case FBIO_UPLOAD:
+        if (copy_from_user(&up, user, sizeof(up)))
+            return -EFAULT;
+        return upload(&up);
     case FBIO_FILLRECT:
         if (copy_from_user(&fill, user, sizeof(fill)))
             return -EFAULT;

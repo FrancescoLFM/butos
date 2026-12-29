@@ -24,7 +24,8 @@ Whoever is in `input` can read every key typed on the machine.
 
 `Xfbdev`, from the kdrive servers of xorg-server 1.19.7 (the last ones with it): a single
 program without modules, which draws in memory with the processor and copies what
-changed to `/dev/fb0`. It works on every card the kernel has a frame buffer for
+changed to `/dev/fb0`; if the card can fetch it by itself (the shadow of `doc/video.md`), the
+server doesn't wait for the copy. It works on every card the kernel has a frame buffer for
 (`doc/video.md`), at the resolution of the console: change it with `fbset` before.
 
 * `ports/recipes/xorg-server/butos.c` is the part about the system: it puts the console in
@@ -40,7 +41,7 @@ changed to `/dev/fb0`. It works on every card the kernel has a frame buffer for
 * No TCP (`-nolisten tcp`): programs connect through `/tmp/.X11-unix/X0`, with the cookie
   that `startx` writes in `~/.Xauthority`.
 
-MIT-SHM works, also with shared pixmaps. No acceleration, OpenGL or change of resolution while
+MIT-SHM works, also with shared pixmaps. No drawing by the card, OpenGL or change of resolution while
 it runs.
 
 Messages like "Ungrabbing evdev ... failed" when it ends and "Could not resolve keysym"

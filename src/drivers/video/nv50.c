@@ -11,8 +11,13 @@
  * channel: a block of the memory of the card with a page directory, a hash table with the
  * objects that the commands name, the state of PFIFO and that of PGRAPH (nv50_ctx.c). Here
  * there is a single channel, all of it in one MiB of video memory, which is reached through
- * a window among the registers; the card never touches the memory of the computer. It also
- * raises no interrupts: every request waits until the card is done.
+ * a window among the registers. It raises no interrupts: requests wait until the card is done,
+ * but for uploads.
+ *
+ * Uploads are copies from the shadow, a copy of the screen in ordinary memory (fb.h), which
+ * the card reads by itself. It is the only memory of the computer in its page tables, and
+ * read-only. Nobody waits for them: if the shadow changes meanwhile, whoever changed it asks for
+ * another upload.
  */
 
 #include <drivers/video/fb.h>
@@ -21,6 +26,7 @@
 #include <arch/cpu.h>
 #include <include/asm.h>
 #include <mm/vmm.h>
+#include <mm/pmm.h>
 #include <libs/print.h>
 #include <butos/errno.h>
 
@@ -84,6 +90,7 @@
 #define CH_DMA_ALL          0x0E000
 #define CH_DMA_PUSH         0x0E020
 #define CH_2D               0x0E040
+#define CH_M2MF             0x0E050
 #define AREA_RAMFC          0x10000
 #define AREA_CACHE          0x11000
 #define AREA_LIST           0x12000
@@ -91,6 +98,7 @@
 #define AREA_IB             0x14000
 #define AREA_PUSH           0x18000
 #define AREA_PAGE_TABLE     0x20000     /* 8192 pages of 64 KiB */
+#define AREA_RAM_TABLE      0x30000     /* 8192 pages of 4 KiB */
 #define AREA_CONTEXT        0x40000
 #define AREA_TEST           0xC0000
 
@@ -103,13 +111,24 @@
 /* Addresses in the channel: here are the 512 MiB of video memory with the screen */
 #define VM_VRAM             0x20000000u
 #define VM_SIZE             0x20000000u
+/* And here the memory of the computer that it can read: a page for the self test, the shadow */
+#define VM_RAM              0x40000000u
+#define VM_RAM_SIZE         0x02000000u
+#define VM_SHADOW           (VM_RAM + 0x10000)
+
+/* Uploads that may wait for the card. A few: what is on the screen must not get old */
+#define MAX_PENDING         8
+#define UPLOAD_RECTS        8           /* in each */
 
 /* Any number will do */
 #define NAME_DMA_ALL        0xBEEF0201u
 #define NAME_2D             0x0000502Du
+#define NAME_M2MF           0x00005039u
 
 #define CLASS_2D            0x502D
-#define SUBCHANNEL          3
+#define CLASS_M2MF          0x5039      /* memory to memory */
+#define SUBCHANNEL_M2MF     2
+#define SUBCHANNEL_2D       3
 
 /* Methods of every channel, then of the 2D class */
 #define M_OBJECT            0x0000
@@ -132,6 +151,14 @@
 #define M2D_BLIT_STEP       0x08C0      /* fixed point: fraction, integer of x, then of y */
 #define M2D_BLIT_SRC        0x08D0      /* the same; the last one starts */
 
+#define MM_DMA              0x0180      /* notify, source, destination */
+#define MM_SRC_LINEAR       0x0200
+#define MM_DST_LINEAR       0x021C
+#define MM_ADDRESS_HIGH     0x0238      /* source, destination */
+#define MM_COPY             0x030C      /* the same, pitches (2), bytes, lines, format, start */
+#define MM_FORMAT_BYTES     0x101
+#define MM_MAX_LINES        2047
+
 #define SHAPE_RECTANGLES    4
 #define OPERATION_COPY      3
 #define FORMAT_X8R8G8B8     0xE6
@@ -150,6 +177,11 @@ static uint32_t ib_put, fence;
 
 static uint32_t push[PUSH_WORDS];
 static uint32_t npush;
+static uint32_t subchannel;
+static int uploading;                   /* since the last time the card was idle */
+
+static struct pci_func function;
+static volatile uint8_t test_ram[PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
 
 static uint32_t rd(uint32_t reg)
 {
@@ -213,7 +245,7 @@ static uint32_t vm_address(uint32_t vram)
 
 static void method(uint32_t m, uint32_t count)
 {
-    push[npush++] = (count << 18) | (SUBCHANNEL << 13) | m;
+    push[npush++] = (count << 18) | (subchannel << 13) | m;
 }
 
 static void data(uint32_t value)
@@ -221,14 +253,40 @@ static void data(uint32_t value)
     push[npush++] = value;
 }
 
-/* Sends the commands and waits until they are done */
-static int submit(void)
+/* At most this many submissions are still to be read by the card */
+static int wait_pending(uint32_t max)
+{
+    for (int i = 0; i < POLLS; i++) {
+        if (fence - area_rd(AREA_FENCE) <= max)
+            return 0;
+        io_delay();
+    }
+
+    return -ETIMEDOUT;
+}
+
+/* Everything asked for is done. The fence is written when PFIFO has passed everything on, then
+   PGRAPH has to finish */
+static int wait_idle(void)
+{
+    if (wait_pending(0) || wait_reg(PGRAPH_STATUS, 0xFFFFFFFF, 0))
+        return -ETIMEDOUT;
+    uploading = 0;
+
+    return rd(PGRAPH_INTR) & PGRAPH_INTR_ERRORS ? -EIO : 0;
+}
+
+/* Sends the commands, without waiting for them */
+static int send(void)
 {
     uint32_t words = AREA_PUSH + ib_put * PUSH_WORDS * 4, entry = AREA_IB + ib_put * 8;
 
+    /* Then the place of these commands is free too */
+    if (wait_pending(MAX_PENDING - 1)) {
+        npush = 0;
+        return -ETIMEDOUT;
+    }
     fence++;
-    method(M2D_WAIT_IDLE, 1);
-    data(0);
     method(M_DMA_SEMAPHORE, 1);
     data(NAME_DMA_ALL);
     method(M_SEMAPHORE, 4);
@@ -248,11 +306,24 @@ static int submit(void)
     ib_put = (ib_put + 1) % IB_ENTRIES;
     wr(USER(CHANNEL) + USER_IB_PUT, ib_put);
 
-    /* PFIFO writes the fence after it has passed everything on, then PGRAPH has to finish */
-    if (wait_reg(PRAMIN + AREA_FENCE, 0xFFFFFFFF, fence) || wait_reg(PGRAPH_STATUS, 0xFFFFFFFF, 0))
-        return -ETIMEDOUT;
+    return 0;
+}
 
-    return rd(PGRAPH_INTR) & PGRAPH_INTR_ERRORS ? -EIO : 0;
+/* Sends commands of the 2D class and waits until they are done */
+static int submit(void)
+{
+    int err = 0;
+
+    method(M2D_WAIT_IDLE, 1);
+    data(0);
+    /* Those of the other class go first */
+    if (uploading)
+        err = wait_idle();
+    if (!err)
+        err = send();
+    npush = 0;
+
+    return err ? err : wait_idle();
 }
 
 /* Where to draw and to copy from, the same */
@@ -286,6 +357,23 @@ static void add_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t co
     data(y);
     data(x + w);
     data(y + h);
+}
+
+/* Copies lines of bytes from ordinary memory. Both addresses are of the channel */
+static void add_upload(uint32_t from, uint32_t to, uint32_t pitch, uint32_t bytes, uint32_t lines)
+{
+    method(MM_ADDRESS_HIGH, 2);
+    data(0);
+    data(0);
+    method(MM_COPY, 8);
+    data(from);
+    data(to);
+    data(pitch);
+    data(pitch);
+    data(bytes);
+    data(lines);
+    data(MM_FORMAT_BYTES);
+    data(0);
 }
 
 static void add_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h)
@@ -474,7 +562,16 @@ static int start_pgraph(uint32_t *context_size)
     return 0;
 }
 
-static void write_channel(uint32_t context_size, uint32_t vram)
+/* Pages of ordinary memory, present, read-only, kept coherent with the caches of the processor */
+static void map_ram(uint32_t address, uintptr_t phys, uint32_t size)
+{
+    uint32_t entry = AREA_RAM_TABLE + (address - VM_RAM) / PAGE_SIZE * 8;
+
+    for (uint32_t i = 0; i < size; i += PAGE_SIZE, entry += 8)
+        area_wr(entry, (phys + i) | (1 << 3) | (2 << 4) | 1);
+}
+
+static void write_channel(struct fb *fb, uint32_t context_size, uint32_t vram, int uploads)
 {
     uint32_t pages = MIN(vram - vm_base, VM_SIZE) >> 16;
 
@@ -495,11 +592,21 @@ static void write_channel(uint32_t context_size, uint32_t vram)
     for (uint32_t i = 0; i < ALIGN_DOWN(pages, 128); i++)
         area_wr(AREA_PAGE_TABLE + i * 8, (vm_base + (ALIGN_DOWN(i, 128) << 16)) | (7 << 7) | 1);
 
+    if (uploads) {
+        /* A table of pages of 4 KiB, for 32 MiB */
+        area_wr(CH_PAGE_DIR + VM_RAM / VM_SIZE * 8, (area + AREA_RAM_TABLE) | 0x60 | 3);
+        area_wr(CH_PAGE_DIR + VM_RAM / VM_SIZE * 8 + 4, 0);
+        map_ram(VM_RAM, virt_to_phys((const void *) test_ram), sizeof(test_ram));
+        map_ram(VM_SHADOW, virt_to_phys(fb->shadow), fb->shadow_size);
+    }
+
     write_dma(CH_DMA_ALL, 0x00080000);
     write_dma(CH_DMA_PUSH, 0x00040000);
     area_wr(CH_2D, CLASS_2D);
+    area_wr(CH_M2MF, CLASS_M2MF);
     add_object(NAME_DMA_ALL, CH_DMA_ALL, 0);
     add_object(NAME_2D, CH_2D, 1);
+    add_object(NAME_M2MF, CH_M2MF, 1);
 
     area_wr(AREA_RAMFC + 0x3C, 0x403F6078);
     area_wr(AREA_RAMFC + 0x44, 0x01003FFF);
@@ -561,6 +668,49 @@ static int self_test(void)
     return wrong ? -EIO : 0;
 }
 
+/* The card reads what the processor has just written, twice, because it could remember */
+static int upload_test(void)
+{
+    enum { PITCH = 64, LINES = PAGE_SIZE / PITCH, SKIP = 3, BYTES = 53 };
+    uint32_t wrong = 0;
+    int err;
+
+    subchannel = SUBCHANNEL_M2MF;
+    method(M_OBJECT, 1);
+    data(NAME_M2MF);
+    method(MM_DMA, 3);
+    for (int i = 0; i < 3; i++)
+        data(NAME_DMA_ALL);
+    method(MM_SRC_LINEAR, 1);
+    data(1);
+    method(MM_DST_LINEAR, 1);
+    data(1);
+    err = send();
+    for (uint32_t turn = 0; !err && turn < 2; turn++) {
+        for (uint32_t i = 0; i < PAGE_SIZE; i += 4)
+            area_wr(AREA_TEST + i, 0xEEEEEEEE);
+        for (uint32_t i = 0; i < PAGE_SIZE; i++)
+            test_ram[i] = (uint8_t) (i * 7 + i / 256 + turn * 99);
+        add_upload(VM_RAM + SKIP, vm_address(area + AREA_TEST) + SKIP, PITCH, BYTES, LINES);
+        err = flush_writes();
+        if (!err)
+            err = send();
+        if (!err)
+            err = wait_idle();
+        for (uint32_t i = 0; !err && i < PAGE_SIZE; i++) {
+            uint32_t x = i % PITCH, byte = (area_rd(AREA_TEST + (i & ~3u)) >> (i % 4 * 8)) & 0xFF;
+
+            wrong += byte != (x >= SKIP && x < SKIP + BYTES ? test_ram[i] : 0xEE);
+        }
+    }
+    npush = 0;
+    subchannel = SUBCHANNEL_2D;
+    if (wrong != 0)
+        printk("nv50: %u wrong bytes from memory\n", (unsigned) wrong);
+
+    return err ? err : wrong ? -EIO : 0;
+}
+
 /* All there is to know, on a machine where the screen may be the only way to see it */
 static void report(const char *what, int err)
 {
@@ -591,6 +741,15 @@ static void nv50_stop(struct fb *fb)
     uint32_t flags = irq_save();
 
     (void) fb;
+    /* What it is still reading; after an error there is no hope */
+    if (uploading && (rd(PGRAPH_INTR) & PGRAPH_INTR_ERRORS) == 0) {
+        uint32_t window = rd(PBUS_WINDOW);
+
+        wr(PBUS_WINDOW, area >> 16);
+        wait_idle();
+        wr(PBUS_WINDOW, window);
+    }
+    uploading = 0;
     wr(PFIFO_CACHES, 0);
     wr(PFIFO_PULL, 0);
     wr(PFIFO_PUSH, 0);
@@ -604,7 +763,7 @@ static uint32_t screen_format(const struct fb_mode *m)
     return m->bpp == 32 ? FORMAT_X8R8G8B8 : m->bpp == 16 ? FORMAT_R5G6B5 : m->bpp == 15 ? FORMAT_X1R5G5B5 : 0;
 }
 
-static int nv50_start(struct fb *fb)
+static int start(struct fb *fb, int uploads)
 {
     const struct fb_mode *m = &fb->mode;
     uint32_t flags, window, size = rd(PFB_VRAM_SIZE), vram, context_size;
@@ -653,7 +812,7 @@ static int nv50_start(struct fb *fb)
         printk("nv50: no room for the context (%u bytes)\n", (unsigned) context_size);
         goto out;
     }
-    write_channel(context_size, vram);
+    write_channel(fb, context_size, vram, uploads);
     err = area_rd(CH_ID) != CHANNEL || area_rd(CH_2D) != CLASS_2D ? -EIO : flush_writes();
     if (!err)
         err = flush_tlb(ENGINE_PFIFO);
@@ -664,6 +823,8 @@ static int nv50_start(struct fb *fb)
         goto out;
     }
     ib_put = fence = npush = 0;
+    uploading = 0;
+    subchannel = SUBCHANNEL_2D;
     start_pfifo();
 
     step = "no answer to the first commands";
@@ -690,6 +851,10 @@ static int nv50_start(struct fb *fb)
         step = "self test";
         err = self_test();
     }
+    if (!err && uploads) {
+        step = "self test of uploads";
+        err = upload_test();
+    }
     if (!err) {
         step = "screen";
         set_surface(screen_format(m), screen, m->pitch, m->xres, m->yres_virtual);
@@ -702,6 +867,25 @@ static int nv50_start(struct fb *fb)
 out:
     wr(PBUS_WINDOW, window);
     irq_restore(flags);
+
+    return err;
+}
+
+static int nv50_start(struct fb *fb)
+{
+    int uploads = fb->shadow != NULL && fb->shadow_size <= VM_RAM + VM_RAM_SIZE - VM_SHADOW, err;
+
+    /* So that it can read memory by itself */
+    if (uploads)
+        pci_func_write_word(&function, PCI_COMMAND,
+                            (uint16_t) (pci_func_read(&function, PCI_COMMAND) | PCI_CMD_MASTER));
+    err = start(fb, uploads);
+    if (uploads && (err == -EIO || err == -ETIMEDOUT)) {
+        printk("nv50: again, without uploads\n");
+        uploads = 0;
+        err = start(fb, 0);
+    }
+    fb->uploads = !err && uploads;
 
     return err;
 }
@@ -738,12 +922,48 @@ static int nv50_copy(struct fb *fb, uint32_t sx, uint32_t sy, uint32_t dx, uint3
     return run();
 }
 
+static int nv50_upload(struct fb *fb, const struct fb_rect *rects, size_t n)
+{
+    uint32_t window = rd(PBUS_WINDOW), pitch = fb->mode.pitch, bytes = (fb->mode.bpp + 7) / 8;
+    int err = 0;
+
+    wr(PBUS_WINDOW, area >> 16);
+    /* What the processor wrote in the shadow goes before the command, as every write to memory */
+    subchannel = SUBCHANNEL_M2MF;
+    uploading = 1;
+    for (size_t i = 0, queued = 0; !err && i < n; i++) {
+        uint32_t done = 0;
+
+        while (!err && done < rects[i].height) {
+            uint32_t lines = MIN(rects[i].height - done, MM_MAX_LINES);
+            uint32_t offset = (rects[i].y + done) * pitch + rects[i].x * bytes;
+
+            add_upload(VM_SHADOW + offset, vm_address(screen + offset), pitch, rects[i].width * bytes, lines);
+            done += lines;
+            if (++queued == UPLOAD_RECTS || (i == n - 1 && done == rects[i].height)) {
+                err = send();
+                queued = 0;
+            }
+        }
+    }
+    if (!err && (rd(PGRAPH_INTR) & PGRAPH_INTR_ERRORS))
+        err = -EIO;
+    if (err)
+        report("upload", err);
+    npush = 0;
+    subchannel = SUBCHANNEL_2D;
+    wr(PBUS_WINDOW, window);
+
+    return err;
+}
+
 static const struct fb_accel nv50_accel = {
     .name = "nv50",
     .start = nv50_start,
     .stop = nv50_stop,
     .fill = nv50_fill,
     .copy = nv50_copy,
+    .upload = nv50_upload,
 };
 
 static void attach(const struct pci_func *f, void *arg)
@@ -774,6 +994,10 @@ static void attach(const struct pci_func *f, void *arg)
         return;
     }
     card.chipset = chipset;
+    function = *f;
+    /* None: A5 (ThinkPad W510) fills and copies, but its uploads have not been seen yet, and a
+       card that gets stuck in /etc/rc leaves a computer that doesn't start */
+    fb->accel_tested = 0;
     /* Whether the screen is on this card is only known by start, which looks for it */
     fb->accel = &nv50_accel;
 }

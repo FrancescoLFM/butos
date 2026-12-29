@@ -18,8 +18,20 @@
    isn't FB_ACCEL_NONE the card does it, else the processor, and mmap is as fast or faster */
 #define FBIO_FILLRECT       0x46F1  /* const struct fb_fillrect * */
 #define FBIO_COPYAREA       0x46F2  /* const struct fb_copyarea * */
-/* Butos: int, whether the card draws. Only root; ENODEV without a driver for the card */
+/* Butos: int, whether the card draws. Only root; ENODEV without a driver for the card. With
+   FB_ACCEL_IF_TESTED also if the driver has never been tried on such a card */
 #define FBIO_ACCEL          0x46F3
+#define FB_ACCEL_IF_TESTED  2
+/*
+ * Butos: the shadow, a copy of the screen in ordinary memory, with the same layout. A program draws
+ * there, which is fast also to read, and says what has changed: the card fetches it, while the
+ * program goes on. It is mapped at this offset of the device, as many bytes as the lines
+ * of the screen take; ENODEV if the card can't do it: then a program has its own, and copies.
+ * What is uploaded may show later than what is written to the screen in other ways,
+ * except for FBIO_FILLRECT and FBIO_COPYAREA, which wait for it.
+ */
+#define FB_SHADOW_OFFSET    0x40000000
+#define FBIO_UPLOAD         0x46F4  /* const struct fb_upload * */
 
 #define FB_ACCEL_NONE       0
 #define FB_ACCEL_BUTOS      0xB0
@@ -130,6 +142,18 @@ struct fb_copyarea {
     unsigned int height;
     unsigned int sx;
     unsigned int sy;
+};
+
+struct fb_rect {
+    unsigned int x;
+    unsigned int y;
+    unsigned int width;
+    unsigned int height;
+};
+
+struct fb_upload {
+    unsigned int count;
+    const struct fb_rect *rects;    /* not empty */
 };
 
 struct fb_cmap {

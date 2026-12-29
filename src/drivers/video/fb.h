@@ -55,6 +55,9 @@ struct fb_accel {
     int (*fill)(struct fb *fb, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
     /* They may overlap */
     int (*copy)(struct fb *fb, uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h);
+    /* From the shadow to the screen, only if start has set uploads. Doesn't wait for the end, the
+       other operations and stop do */
+    int (*upload)(struct fb *fb, const struct fb_rect *rects, size_t n);
 };
 
 struct fb {
@@ -62,6 +65,12 @@ struct fb {
     const struct fb_ops *ops;
     const struct fb_accel *accel;   /* NULL: only the processor draws */
     int accel_on;
+    int accel_tested;               /* on a real card: may be started at every boot */
+    int uploads;
+    /* The screen in ordinary memory, for programs (FB_SHADOW_OFFSET): same layout. NULL until a
+       card that can read it is started, then there forever, because it may be mapped */
+    uint8_t *shadow;
+    size_t shadow_size;
     uintptr_t phys;                 /* page aligned */
     size_t size;                    /* bytes mapped, whole pages */
     volatile uint8_t *mem;
@@ -81,6 +90,9 @@ int fb_open(struct file *f);
    copies are slow: it has to read back from the card) */
 void fb_fill(struct fb *fb, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void fb_copy(struct fb *fb, uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h);
+
+/* From the shadow to the screen */
+void fb_upload(struct fb *fb, const struct fb_rect *rects, size_t n);
 
 /* Channels of 16 (5-6-5), 15, 24 and 32 bits per pixel, blue lowest */
 void fb_set_channels(struct fb_mode *m);

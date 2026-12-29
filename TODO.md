@@ -21,7 +21,7 @@
 - login grafico, avvio del desktop all'accensione
 - blocco dello schermo anche per root, un browser con JavaScript moderno, `zip`/`unzip`
 - cambio di risoluzione con X avviato (RandR)
-- accelerazione: accendere `nv50.c` all'avvio (oggi `fbset -a on`, `doc/video.md`), usarla in `Xfbdev`, altre famiglie (Radeon, Intel, virtio-gpu)
+- accelerazione: provare su una scheda vera le copie dalla memoria di `nv50.c` (`fbset -a test`, `doc/video.md`), poi accenderlo all'avvio (`accel_tested`), altre famiglie (Radeon, Intel, virtio-gpu)
 - audio, dischi rimovibili
 
 ## Kernel

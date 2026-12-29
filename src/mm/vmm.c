@@ -367,7 +367,9 @@ static int mm_populate_page(struct mm *mm, uintptr_t va, struct vma *v, int writ
     if (pte != NULL && (*pte & PTE_P))
         return 0;
     if (v->kind == VMA_DEVICE)
-        return mm_map(mm, va, v->phys + (va - v->start), flags | PTE_WC | PTE_DEVICE);
+        /* It may also be RAM that belongs to a driver: with the caches, as in the kernel */
+        return mm_map(mm, va, v->phys + (va - v->start), flags | PTE_DEVICE |
+                      (v->phys < pmm_total_frames() * PAGE_SIZE ? 0 : PTE_WC));
     if (v->obj != NULL) {
         err = vmobj_page(v->obj, vma_page(v, va), &frame);
         if (err)

@@ -153,6 +153,50 @@ static void test_drawing(int fd)
     CHECK_EQ(sc1(close, rofd), 0);
 }
 
+/* The shadow is there only with a card that can read it */
+static void test_upload(int fd)
+{
+    struct fb_rect r[2] = { { 3, 2, 50, 20 }, { 60, 5, 1, 1 } };
+    struct fb_upload u = { 2, r };
+    unsigned bytes = var.bits_per_pixel / 8;
+    long p = sc6(mmap, 0, fix.line_length * var.yres, PROT_READ | PROT_WRITE, MAP_SHARED, fd, FB_SHADOW_OFFSET);
+    unsigned char *shadow = (unsigned char *) p;
+
+    if (p == -ENODEV) {
+        CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), -ENODEV);
+        return;
+    }
+    CHECK(p > 0 || p < -4095);
+    fill(fd, 0, 0, 64, 64, 0x1111, 0);
+    for (unsigned i = 0; i < 64 * fix.line_length; i++)
+        shadow[i] = 0x55;
+    CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), 0);
+    /* The changes are the point of this: another time, with something else */
+    shadow[5 * fix.line_length + 60 * bytes] = 0x66;
+    u.count = 1;
+    u.rects = &r[1];
+    CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), 0);
+    fill(fd, 63, 63, 1, 1, 0x1111, 0);
+    for (unsigned y = 0; y < 30; y++)
+        for (unsigned x = 0; x < 64; x++) {
+            int in = x >= 3 && x < 53 && y >= 2 && y < 22;
+
+            CHECK_EQ(pixel(fd, x, y) & 0xFFFF, x == 60 && y == 5 ? 0x5566 : in ? 0x5555 : 0x1111);
+        }
+
+    r[1].x = var.xres;
+    CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), -EINVAL);
+    r[1].x = 0;
+    r[1].height = 0xFFFFFFFF;
+    CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), -EINVAL);
+    r[1].height = 0;
+    CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), -EINVAL);
+    u.rects = (const struct fb_rect *) 0xC0100000;
+    CHECK_EQ(sc3(ioctl, fd, FBIO_UPLOAD, &u), -EFAULT);
+    CHECK_EQ(sc6(mmap, 0, 0x4000000, PROT_READ, MAP_SHARED, fd, FB_SHADOW_OFFSET), -EINVAL);
+    CHECK_EQ(sc2(munmap, p, fix.line_length * var.yres), 0);
+}
+
 /* Takes the screen and never gives it back */
 static int hog(void *unmapped)
 {
@@ -267,6 +311,7 @@ int main(int argc, char **argv, char **envp)
 
     test_memory(fd);
     test_drawing(fd);
+    test_upload(fd);
     test_modes(fd);
 
     /* Closing the last descriptor gives the screen back to the console */

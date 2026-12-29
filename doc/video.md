@@ -43,14 +43,29 @@ modes stay with the BIOS, a `struct fb_accel` (`fb.h`) only adds two operations,
 copying rectangles. The console scrolls with them, and programs have `FBIO_FILLRECT` and
 `FBIO_COPYAREA`, which the processor does when the card can't.
 
-It is off at boot, because a card that gets stuck may take the machine with it. As root:
+A card that gets stuck may take the machine with it, so `/etc/rc` only turns on those the driver
+has already worked on (`fbset -a auto`, `accel_tested` in `struct fb`): none for now, until the
+uploads below have been tried. By hand, as root:
 
+    fbset -a off
     fbset -a test       # the processor: wrong pixels and speed
     fbset -a on         # starts the engine; if it fails, dmesg has its registers
     fbset -a test       # the card
-    fbset -a off
 
 After an error while drawing the processor takes over.
+
+### The shadow
+
+Copies inside the screen matter to the console, not to the X server, which draws in ordinary
+memory: reading the screen back is too slow for scrolling and translucency. There the
+time goes in copying to the card what has changed. So a card can also have `upload`: the
+kernel keeps a copy of the screen in memory, the shadow, which programs map at
+`FB_SHADOW_OFFSET` of `/dev/fb0` and draw in, and `FBIO_UPLOAD` tells the card which rectangles
+to fetch. It does it by itself, while the program goes on. If a pixel changes before
+the card has read it, nothing is lost: whoever changed it asks for another upload.
+
+The card can read the shadow and nothing else of the memory, and can't write there. Without such a
+card there is no shadow (`ENODEV`), and programs copy as before.
 
 `nv50.c` is for the GeForce 8 to 300 and the Quadros of those years (chips 84 to A8, not those
 in the chipset), and needs 128 MiB of video memory and 15, 16 or 32 bits per pixel. It was written
@@ -59,7 +74,8 @@ pixels, and at 1024x768 with 32 bits it fills 2052 and copies 812 million pixels
 processor 526 and 1: it has to read the screen back). QEMU
 emulates none of these cards. `dmesg` tells which card a computer has (`video: card 10de:0a3c`).
 
-The X server doesn't use any of this: it draws in ordinary memory, where the card can't reach.
+Uploads have not run on a real card yet, only on a model of it in software. When the card starts
+they have a test of their own, and if it fails the rest works without them.
 
 ## Programs that draw
 
