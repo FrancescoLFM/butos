@@ -1,4 +1,4 @@
-/* which, time, sync, clear, uptime, lscpu, loadkeys, power tools (dry run only) */
+/* which, time, sync, clear, uptime, lscpu, lspci, loadkeys, power tools (dry run only) */
 #include "systest.h"
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -79,6 +79,18 @@ int main(void)
     out = RUN(&st, "/bin/lscpu");
     CHECK(st == 0 && strncmp(out, "Architecture:", 13) == 0 && strstr(out, "Vendor ID:") != NULL &&
           strstr(out, "Flags:") != NULL, "lscpu: [%s]", out);
+    free(out);
+    out = RUN(&st, "/bin/lspci");
+    CHECK(st == 0 && strncmp(out, "00:00.0 Host bridge: ", 21) == 0 && strstr(out, "ISA bridge: ") != NULL,
+          "lspci: [%s]", out);
+    free(out);
+    /* The chipset of the virtual machine */
+    EXPECT_OUT("00:00.0 0600: 8086:1237 (rev 02)\n", 0, NULL, "/bin/lspci", "-n", "-s", "0:0.0");
+    EXPECT_OUT("", 0, NULL, "/bin/lspci", "-d", "ffff:");
+    EXPECT_OUT("", 1, NULL, "/bin/lspci", "-s", "zz");
+    out = RUN(&st, "/bin/lspci", "-v", "-d", "8086:100e");
+    CHECK(st == 0 && strstr(out, "Ethernet controller: Intel") != NULL && strstr(out, "\tMemory at ") != NULL &&
+          strstr(out, "\tIRQ ") != NULL, "lspci -v: [%s]", out);
     free(out);
     test_loadkeys();
 

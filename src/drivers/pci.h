@@ -92,6 +92,8 @@ struct pci_func
 
 /* Calls fn for every function of that class and subclass, bridges crossed */
 void pci_find_class(uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *), void *arg);
+/* The same for every function there is */
+void pci_for_each(void (*fn)(const struct pci_func *, void *), void *arg);
 uint32_t pci_func_read(const struct pci_func *f, uint8_t offset);
 void pci_func_write(const struct pci_func *f, uint8_t offset, uint32_t value);
 /* 16 bits, for registers whose neighbours must not be written */

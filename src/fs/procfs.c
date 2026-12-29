@@ -2,6 +2,7 @@
 #include <fs/vfs.h>
 #include <fs/blk.h>
 #include <drivers/tty.h>
+#include <drivers/pci.h>
 #include <drivers/usb/usb.h>
 #include <proc/proc.h>
 #include <proc/sched.h>
@@ -37,11 +38,12 @@ enum pkind {
     K_ROOT, K_SELF, K_GLOBAL, K_NET_DIR, K_NET, K_PID_DIR, K_STATUS, K_CMDLINE, K_STAT, K_CWD, K_FD_DIR, K_FD,
 };
 
-enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS, G_USB, G_STAT };
+enum gfile { G_MEMINFO, G_UPTIME, G_LOADAVG, G_MOUNTS, G_PARTITIONS, G_CPUINFO, G_VERSION, G_FILESYSTEMS, G_USB, G_STAT,
+             G_PCI };
 
 static const char *const global_names[] = {
     "meminfo", "uptime", "loadavg", "mounts", "partitions", "cpuinfo", "version", "filesystems",
-    "usb", "stat",
+    "usb", "stat", "pci",
 };
 
 /* Entries of a process directory, in order */
@@ -552,6 +554,32 @@ static void gen_usb(struct usb_dev *dev, void *arg)
     add(t, "%s\t%s\n", dev->nifaces == 0 ? "-" : "", dev->name);
 }
 
+/* One line for each function: address, class with its interface, vendor:device, revision, vendor:device
+   of the board, IRQ (- without), then the base address registers that aren't 0, as "number=value" */
+static void gen_pci(const struct pci_func *f, void *arg)
+{
+    struct text *t = arg;
+    uint32_t class = pci_func_read(f, REG2_OFFSET), irq = pci_func_read(f, REG15_OFFSET);
+    int type = (pci_func_read(f, REG3_OFFSET) >> 16) & 0x7F;
+    /* A bridge has only two base addresses, and the board elsewhere */
+    uint32_t board = type == 0 ? pci_func_read(f, 0x2C) : 0;
+    int bars = type == 0 ? 6 : type == 1 ? 2 : 0;
+
+    add(t, "%02x:%02x.%u\t%06x\t%04x:%04x\t%02x\t%04x:%04x\t", f->bus, f->device, f->function, class >> 8,
+        f->vendor_id, f->device_id, class & 0xFF, board & 0xFFFF, board >> 16);
+    if ((irq & 0xFF00) != 0 && (irq & 0xFF) != 0 && (irq & 0xFF) != 0xFF)
+        add(t, "%u", (unsigned) (irq & 0xFF));
+    else
+        add(t, "-");
+    for (int i = 0; i < bars; i++) {
+        uint32_t bar = pci_func_read(f, (uint8_t) (BAR0_OFFSET + i * 4));
+
+        if (bar != 0)
+            add(t, "\t%d=%08x", i, bar);
+    }
+    add(t, "\n");
+}
+
 static void gen_global(struct text *t, int which)
 {
     uint32_t now = ticks;
@@ -608,6 +636,9 @@ static void gen_global(struct text *t, int which)
         break;
     case G_USB:
         usb_for_each(gen_usb, t);
+        break;
+    case G_PCI:
+        pci_for_each(gen_pci, t);
         break;
     default:
         break;

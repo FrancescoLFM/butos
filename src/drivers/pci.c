@@ -224,8 +224,10 @@ void pci_func_write_word(const struct pci_func *f, uint8_t offset, uint16_t valu
 #define SUBCLASS_PCI        0x04
 #define BUS_NUMBERS         0x18    // of a bridge: primary, secondary
 
-static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *),
-                        void *arg)
+#define ANY_CLASS           (-1)
+
+/* wanted: class and subclass, 16 bits */
+static void find_on_bus(uint8_t bus, int wanted, void (*fn)(const struct pci_func *, void *), void *arg)
 {
     for (uint8_t dev = 0; dev < 32; dev++) {
         int functions = 1;
@@ -242,13 +244,13 @@ static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (
             f.vendor_id = (uint16_t) id;
             f.device_id = (uint16_t) (id >> 16);
             f.prog_if = (uint8_t) (class >> 8);
-            if ((class >> 24) == classcode && ((class >> 16) & 0xFF) == subclass)
+            if (wanted == ANY_CLASS || (int) (class >> 16) == wanted)
                 fn(&f, arg);
             if ((class >> 16) == ((CLASS_BRIDGE << 8) | SUBCLASS_PCI)) {
                 uint8_t behind = (uint8_t) (pci_func_read(&f, BUS_NUMBERS) >> 8);
 
                 if (behind > bus)
-                    find_on_bus(behind, classcode, subclass, fn, arg);
+                    find_on_bus(behind, wanted, fn, arg);
             }
         }
     }
@@ -256,5 +258,10 @@ static void find_on_bus(uint8_t bus, uint8_t classcode, uint8_t subclass, void (
 
 void pci_find_class(uint8_t classcode, uint8_t subclass, void (*fn)(const struct pci_func *, void *), void *arg)
 {
-    find_on_bus(0, classcode, subclass, fn, arg);
+    find_on_bus(0, classcode << 8 | subclass, fn, arg);
+}
+
+void pci_for_each(void (*fn)(const struct pci_func *, void *), void *arg)
+{
+    find_on_bus(0, ANY_CLASS, fn, arg);
 }
