@@ -89,7 +89,7 @@ root:
 # The X server and its first programs (doc/xorg.md), downloaded and built by ports/port:
 # "make xorg" once, after "make"; from then on they are in every image, until
 # "ports/port clean"
-XORG = xorg-server xkeyboard-config font-alias xinit xauth twm xsetroot setxkbmap xeyes xclock xterm
+XORG = xorg-server xkeyboard-config font-alias xinit xauth twm xsetroot setxkbmap xrandr xeyes xclock xterm
 
 .PHONY: xorg
 xorg:

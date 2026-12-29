@@ -20,7 +20,7 @@
 ## Desktop (Xfce, vedi doc/xfce.md)
 - login grafico, avvio del desktop all'accensione
 - blocco dello schermo anche per root, un browser con JavaScript moderno, `zip`/`unzip`
-- cambio di risoluzione con X avviato (RandR); modalità che il BIOS non ha, scritte dal driver della scheda
+- modalità video che il BIOS non ha, scritte dal driver della scheda
 - accelerazione: altre famiglie (Radeon, Intel, virtio-gpu)
 - audio, dischi rimovibili
 

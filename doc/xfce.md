@@ -109,6 +109,5 @@ What the desktop asked of the system, besides the X server:
 * The system bus of D-Bus: Orage complains of it, to no effect. The `CRITICAL` lines printed at the
   start are harmless too.
 * A graphical login: the desktop starts from the console.
-* Change of resolution while X runs: `fbset` before `startxfce4`.
 * Acceleration: all is drawn by the processor. If moving windows is slow, turn the compositor
   off in "Regolazioni del gestore delle finestre".
