@@ -34,6 +34,9 @@
 #define PMC_PFIFO           0x00000100
 #define PMC_PGRAPH          0x00201000
 #define PBUS_WINDOW         0x001700    /* what is at PRAMIN, in units of 64 KiB */
+#define PBUS_BAR_CHANNEL    0x001704    /* page tables of the apertures, set by the BIOS */
+#define PBUS_BAR1           0x001708
+#define PBUS_BAR3           0x00170C
 #define PUNITS              0x001540
 #define PFIFO_INTR          0x002100
 #define PFIFO_CACHES        0x002500
@@ -97,7 +100,7 @@
 #define IB_ENTRIES          (1u << IB_ORDER)
 #define PUSH_WORDS          128         /* for each of them */
 
-/* Addresses in the channel: the first 512 MiB of video memory are here */
+/* Addresses in the channel: here are the 512 MiB of video memory with the screen */
 #define VM_VRAM             0x20000000u
 #define VM_SIZE             0x20000000u
 
@@ -139,10 +142,10 @@
 #define POLLS               300000
 
 static volatile uint8_t *mmio;
-static uint32_t vram_window;            /* physical address of BAR 1 */
 static struct nv50_ctx_card card;
 static uint32_t area;                   /* in video memory, a multiple of its size */
 static uint32_t screen;
+static uint32_t vm_base;                /* what is at VM_VRAM, a multiple of VM_SIZE */
 static uint32_t ib_put, fence;
 
 static uint32_t push[PUSH_WORDS];
@@ -201,6 +204,11 @@ static int flush_tlb(uint32_t engine)
     return wait_reg(PFB_TLB_FLUSH, 1, 0);
 }
 
+static uint32_t vm_address(uint32_t vram)
+{
+    return VM_VRAM + (vram - vm_base);
+}
+
 /* ---- commands ---- */
 
 static void method(uint32_t m, uint32_t count)
@@ -225,14 +233,14 @@ static int submit(void)
     data(NAME_DMA_ALL);
     method(M_SEMAPHORE, 4);
     data(0);
-    data(VM_VRAM + area + AREA_FENCE);
+    data(vm_address(area + AREA_FENCE));
     data(fence);
     data(2);
 
     flush_screen();
     for (uint32_t i = 0; i < npush; i++)
         area_wr(words + i * 4, push[i]);
-    area_wr(entry, VM_VRAM + area + words);
+    area_wr(entry, vm_address(area + words));
     area_wr(entry + 4, (npush * 4) << 8);
     npush = 0;
     if (flush_writes())
@@ -265,7 +273,7 @@ static void set_surface(uint32_t format, uint32_t vram, uint32_t pitch, uint32_t
         data(width);
         data(height);
         data(0);
-        data(VM_VRAM + vram);
+        data(vm_address(vram));
     }
 }
 
@@ -298,47 +306,88 @@ static void add_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_
 
 /* ---- start ---- */
 
-/*
- * The screen is seen through BAR 1, which the BIOS may have mapped as it likes: where it is in
- * video memory is found by changing a word and looking for it through the window.
- */
-static int find_screen(struct fb *fb)
+/* A word of video memory; keeps the window where it is, if it can */
+static uint32_t vram_rd(uint32_t at)
 {
+    static uint32_t now;
+
+    if (now != at >> 16 || rd(PBUS_WINDOW) != now) {
+        now = at >> 16;
+        wr(PBUS_WINDOW, now);
+    }
+
+    return rd(PRAMIN + (at & 0xFFFF));
+}
+
+/*
+ * The processor sees the screen through one of the two apertures of the card (BAR 1 or 3: the
+ * BIOS of the ThinkPad W510 uses the second), which go through page tables of the BIOS. So the
+ * address says nothing about the place in video memory: it is found by changing a word and
+ * looking for it through the window among the registers.
+ */
+static int find_screen(struct fb *fb, uint32_t vram)
+{
+    static const uint32_t marks[2][2] = { { 0x5AC3691E, 0x17E8B24D }, { 0xA53C96E1, 0xE8174DB2 } };
     volatile uint32_t *first = (volatile uint32_t *) fb->mem;
     uint32_t last_offset = ALIGN_DOWN(fb->mode.pitch * fb->mode.yres - 4, 4);
     volatile uint32_t *last = (volatile uint32_t *) (fb->mem + last_offset);
-    uint32_t old_first = *first, old_last = *last, low = fb->phys & 0xFFFF, old_window = rd(PBUS_WINDOW);
-    uint32_t guess = fb->phys - vram_window;
+    uint32_t old_first = *first, old_last = *last, candidates = 0, candidate = 0;
     int found = 0;
 
-    for (uint32_t i = 0; !found && i <= VM_SIZE >> 16; i++) {
-        /* First where it should be, then everywhere */
-        uint32_t at = i == 0 ? guess : ((i - 1) << 16) + low;
-
-        if (at >= VM_SIZE - fb->mode.pitch * fb->mode.yres_virtual)
+    *first = marks[0][0];
+    flush_screen();
+    (void) *first;
+    for (uint32_t at = fb->phys & 0xFFF; at < vram - last_offset - 4; at += 0x1000) {
+        if (vram_rd(at) != marks[0][0])
             continue;
+        /* Is it the same memory, and in the same order up to the end? */
+        candidates++;
+        candidate = at;
         found = 1;
-        for (uint32_t turn = 0; found && turn < 2; turn++) {
-            *first = 0x5AC3691E ^ (0 - turn);
-            *last = 0x17E8B24D ^ (0 - turn);
+        for (int i = 1; i >= 0; i--) {
+            *first = marks[i][0];
+            *last = marks[i][1];
             flush_screen();
             (void) *last;
-            wr(PBUS_WINDOW, at >> 16);
-            if (rd(PRAMIN + (at & 0xFFFF)) != *first)
-                found = 0;
-            wr(PBUS_WINDOW, (at + last_offset) >> 16);
-            if (rd(PRAMIN + ((at + last_offset) & 0xFFFF)) != *last)
+            if (vram_rd(at) != marks[i][0] || vram_rd(at + last_offset) != marks[i][1])
                 found = 0;
         }
-        if (found)
+        if (found) {
             screen = at;
+            break;
+        }
     }
     *first = old_first;
     *last = old_last;
     flush_screen();
-    wr(PBUS_WINDOW, old_window);
+    (void) *last;
+    if (!found)
+        printk("nv50: %u places like the start of the screen, the last at %08x\n", (unsigned) candidates, candidate);
 
     return found ? 0 : -ENODEV;
+}
+
+/* A place for the area, in the same 512 MiB as the screen */
+static int find_area(const struct fb_mode *m, uint32_t vram)
+{
+    const uint32_t gap = 16u << 20;
+    uint32_t start, end, size;
+
+    vm_base = ALIGN_DOWN(screen, VM_SIZE);
+    size = ALIGN_DOWN(MIN(vram - vm_base, VM_SIZE), AREA_SIZE);
+    start = screen - vm_base;
+    end = start + m->pitch * m->yres_virtual;
+    if (end > size)
+        return -ENOSPC;
+    /* Far from the screen, and from the end where the BIOS has its things */
+    if (size >= gap && end <= size - gap)
+        area = vm_base + size - gap;
+    else if (start >= 2 * gap)
+        area = vm_base + ALIGN_DOWN(start, AREA_SIZE) - gap;
+    else
+        return -ENOSPC;
+
+    return 0;
 }
 
 static void write_context(uint32_t offset, uint32_t value)
@@ -427,7 +476,7 @@ static int start_pgraph(uint32_t *context_size)
 
 static void write_channel(uint32_t context_size, uint32_t vram)
 {
-    uint32_t pages = MIN(vram, VM_SIZE) >> 16;
+    uint32_t pages = MIN(vram - vm_base, VM_SIZE) >> 16;
 
     for (uint32_t i = 0; i < AREA_CONTEXT + context_size; i += 4)
         area_wr(i, 0);
@@ -444,7 +493,7 @@ static void write_channel(uint32_t context_size, uint32_t vram)
     area_wr(CH_PAGE_DIR + VM_VRAM / VM_SIZE * 8 + 4, 0);
     /* Blocks of 128 pages, all with the address of the first */
     for (uint32_t i = 0; i < ALIGN_DOWN(pages, 128); i++)
-        area_wr(AREA_PAGE_TABLE + i * 8, (ALIGN_DOWN(i, 128) << 16) | (7 << 7) | 1);
+        area_wr(AREA_PAGE_TABLE + i * 8, (vm_base + (ALIGN_DOWN(i, 128) << 16)) | (7 << 7) | 1);
 
     write_dma(CH_DMA_ALL, 0x00080000);
     write_dma(CH_DMA_PUSH, 0x00040000);
@@ -455,7 +504,7 @@ static void write_channel(uint32_t context_size, uint32_t vram)
     area_wr(AREA_RAMFC + 0x3C, 0x403F6078);
     area_wr(AREA_RAMFC + 0x44, 0x01003FFF);
     area_wr(AREA_RAMFC + 0x48, CH_DMA_PUSH >> 4);
-    area_wr(AREA_RAMFC + 0x50, VM_VRAM + area + AREA_IB);
+    area_wr(AREA_RAMFC + 0x50, vm_address(area + AREA_IB));
     area_wr(AREA_RAMFC + 0x54, IB_ORDER << 16);
     area_wr(AREA_RAMFC + 0x60, 0x7FFFFFFF);
     area_wr(AREA_RAMFC + 0x7C, 0x30000001);
@@ -559,27 +608,36 @@ static int nv50_start(struct fb *fb)
 {
     const struct fb_mode *m = &fb->mode;
     uint32_t flags, window, size = rd(PFB_VRAM_SIZE), vram, context_size;
-    const char *step = "the screen isn't in video memory";
+    const char *step = "can't find the screen in video memory";
     int err;
 
-    if (screen_format(m) == 0 || m->pitch % 64 != 0)
+    if (screen_format(m) == 0 || m->pitch % 64 != 0) {
+        printk("nv50: can't draw with %u bits per pixel and lines of %u bytes\n", (unsigned) m->bpp,
+               (unsigned) m->pitch);
         return -EINVAL;
+    }
     /* The lowest byte is the part above 4 GiB */
     vram = size & 0xFF ? 0xFFFFFF00 : size & 0xFFFFFF00;
-    if (vram < 128u << 20)
+    if (vram < 128u << 20) {
+        printk("nv50: too little video memory (register %08x)\n", size);
         return -ENODEV;
-    /* Far from the screen, and from the end where the BIOS has its things */
-    area = ALIGN_DOWN(MIN(vram, VM_SIZE), AREA_SIZE) - (16u << 20);
+    }
 
     flags = irq_save();
     window = rd(PBUS_WINDOW);
-    err = find_screen(fb);
-    if (!err && screen + m->pitch * m->yres_virtual > area)
-        err = -ENOSPC;
-    if (err)
+    printk("nv50: chip %02x, %u MiB, apertures: channel %08x, BAR 1 %08x, BAR 3 %08x\n",
+           (unsigned) card.chipset, (unsigned) (vram >> 20), rd(PBUS_BAR_CHANNEL), rd(PBUS_BAR1), rd(PBUS_BAR3));
+    err = find_screen(fb, vram);
+    if (!err) {
+        step = "no room in video memory";
+        err = find_area(m, vram);
+    }
+    if (err) {
+        printk("nv50: %s: error %d, screen %08x\n", step, -err, screen);
         goto out;
+    }
 
-    step = "can't start";
+    step = "can't prepare the channel";
     wr(PMC_INTR_EN, 0);
     wr(PMC_ENABLE, rd(PMC_ENABLE) & ~(PMC_PFIFO | PMC_PGRAPH));
     (void) rd(PMC_ENABLE);
@@ -587,13 +645,14 @@ static int nv50_start(struct fb *fb)
     (void) rd(PMC_ENABLE);
     card.units = rd(PUNITS);
     card.gddr5 = (rd(PFB_VRAM_KIND) & 7) == 4;
-    printk("nv50: chip %02x, units %08x, %u MiB, screen at %08x\n", (unsigned) card.chipset, card.units,
-           (unsigned) (vram >> 20), screen);
+    printk("nv50: units %08x, screen at %08x, channel at %08x\n", card.units, screen, area);
 
     wr(PBUS_WINDOW, area >> 16);
     err = start_pgraph(&context_size);
-    if (err)
+    if (err) {
+        printk("nv50: no room for the context (%u bytes)\n", (unsigned) context_size);
         goto out;
+    }
     write_channel(context_size, vram);
     err = area_rd(CH_ID) != CHANNEL || area_rd(CH_2D) != CLASS_2D ? -EIO : flush_writes();
     if (!err)
@@ -690,33 +749,32 @@ static const struct fb_accel nv50_accel = {
 static void attach(const struct pci_func *f, void *arg)
 {
     struct fb *fb = arg;
-    uint32_t bar0 = pci_func_read(f, BAR0_OFFSET), bar1 = pci_func_read(f, BAR1_OFFSET);
+    uint32_t bar0 = pci_func_read(f, BAR0_OFFSET);
     uint32_t chipset;
 
     if (f->vendor_id != VENDOR_NVIDIA || fb->accel != NULL)
         return;
-    if ((bar0 & 1) || (bar0 & ~0xFu) == 0 || (bar1 & 1) || (bar1 & ~0xFu) == 0)
+    if ((bar0 & 1) || (bar0 & ~0xFu) == 0) {
+        printk("nv50: no registers (BAR 0 is %08x)\n", bar0);
         return;
-    /* A 64-bit address that this kernel can't reach */
-    if ((bar1 & 6) == 4 && pci_func_read(f, BAR2_OFFSET) != 0)
-        return;
-    /* The screen belongs to another card */
-    if (fb->phys < (bar1 & ~0xFu))
-        return;
+    }
     if (mmio == NULL)
         mmio = vmm_map_mmio(bar0 & ~0xFu, MMIO_SIZE);
-    if (mmio == NULL)
+    if (mmio == NULL) {
+        printk("nv50: no room for the registers\n");
         return;
+    }
     chipset = (rd(PMC_BOOT_0) >> 20) & 0x1FF;
     switch (chipset) {
     case 0x84: case 0x86: case 0x92: case 0x94: case 0x96: case 0x98:
     case 0xA0: case 0xA3: case 0xA5: case 0xA8:
         break;
     default:
+        printk("nv50: chip %02x is not supported\n", (unsigned) chipset);
         return;
     }
     card.chipset = chipset;
-    vram_window = bar1 & ~0xFu;
+    /* Whether the screen is on this card is only known by start, which looks for it */
     fb->accel = &nv50_accel;
 }
 
