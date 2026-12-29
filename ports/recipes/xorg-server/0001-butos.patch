@@ -9,7 +9,26 @@
      if (!priv)
          return FALSE;
  
-@@ -149,6 +149,7 @@
+@@ -140,6 +140,18 @@
+         var->sync |= FB_SYNC_VERT_HIGH_ACT;
+ }
+ 
++/* Hz, 0 if the kernel doesn't know */
++static int
++fbdevRefreshRate(const struct fb_var_screeninfo *var)
++{
++    double total = (double) (var->xres + var->left_margin + var->right_margin + var->hsync_len) *
++        (var->yres + var->upper_margin + var->lower_margin + var->vsync_len);
++
++    if (!var->pixclock)
++        return 0;
++    return (int) (1e12 / var->pixclock / total + 0.5);
++}
++
+ static Bool
+ fbdevScreenInitialize(KdScreenInfo * screen, FbdevScrPriv * scrpriv)
+ {
+@@ -149,6 +161,7 @@
      Bool gray;
      struct fb_var_screeninfo var;
      const KdMonitorTiming *t;
@@ -17,7 +36,7 @@
      int k;
  
      k = ioctl(priv->fd, FBIOGET_VSCREENINFO, &var);
-@@ -183,7 +184,11 @@
+@@ -183,7 +196,11 @@
      }
  
      var.activate = FB_ACTIVATE_NOW;
@@ -30,7 +49,15 @@
      var.nonstd = 0;
      var.grayscale = 0;
  
-@@ -280,6 +285,9 @@
+@@ -201,6 +218,7 @@
+ 
+     /* Now get the new screeninfo */
+     ioctl(priv->fd, FBIOGET_VSCREENINFO, &priv->var);
++    screen->rate = fbdevRefreshRate(&priv->var);
+     depth = priv->var.bits_per_pixel;
+     gray = priv->var.grayscale;
+ 
+@@ -280,6 +298,9 @@
      }
      screen->fb.depth = depth;
      screen->fb.bitsPerPixel = priv->var.bits_per_pixel;
@@ -40,7 +67,7 @@
  
      scrpriv->randr = screen->randr;
  
-@@ -332,6 +340,33 @@
+@@ -332,6 +353,33 @@
      return (CARD8 *) priv->fb + row * priv->fix.line_length + offset;
  }
  
@@ -74,7 +101,7 @@
  Bool
  fbdevMapFramebuffer(KdScreenInfo * screen)
  {
-@@ -339,11 +374,9 @@
+@@ -339,11 +387,9 @@
      KdPointerMatrix m;
      FbdevPriv *priv = screen->card->driver;
  
@@ -89,7 +116,7 @@
  
      KdComputePointerMatrix(&m, scrpriv->randr, screen->width, screen->height);
  
-@@ -352,6 +385,11 @@
+@@ -352,6 +398,11 @@
      screen->width = priv->var.xres;
      screen->height = priv->var.yres;
  
@@ -101,7 +128,7 @@
      if (scrpriv->shadow) {
          if (!KdShadowFbAlloc(screen,
                               scrpriv->randr & (RR_Rotate_90 | RR_Rotate_270)))
-@@ -392,10 +430,80 @@
+@@ -392,10 +443,80 @@
  static Bool
  fbdevUnmapFramebuffer(KdScreenInfo * screen)
  {
@@ -182,7 +209,7 @@
  static Bool
  fbdevSetShadow(ScreenPtr pScreen)
  {
-@@ -418,7 +526,8 @@
+@@ -418,7 +539,8 @@
      update = 0;
      switch (priv->fix.type) {
      case FB_TYPE_PACKED_PIXELS:
@@ -192,7 +219,7 @@
              if (priv->var.bits_per_pixel == 16) {
                  switch (scrpriv->randr) {
                  case RR_Rotate_90:
-@@ -445,6 +554,10 @@
+@@ -445,6 +567,10 @@
                  update = shadowUpdateRotatePacked;
          else
              update = shadowUpdatePacked;
@@ -203,7 +230,7 @@
          break;
  
      case FB_TYPE_PLANES:
-@@ -512,7 +625,10 @@
+@@ -512,7 +638,10 @@
      Rotation randr;
      int n;
  
@@ -215,7 +242,18 @@
  
      for (n = 0; n < pScreen->numDepths; n++)
          if (pScreen->allowedDepths[n].numVids)
-@@ -810,6 +926,7 @@
+@@ -526,7 +655,9 @@
+ 
+     randr = KdSubRotation(scrpriv->randr, screen->randr);
+ 
+-    RRSetCurrentConfig(pScreen, randr, 0, pSize);
++    if (pSize && screen->rate)
++        RRRegisterRate(pScreen, pSize, screen->rate);
++    RRSetCurrentConfig(pScreen, randr, screen->rate, pSize);
+ 
+     return TRUE;
+ }
+@@ -810,6 +941,7 @@
  void
  fbdevScreenFini(KdScreenInfo * screen)
  {

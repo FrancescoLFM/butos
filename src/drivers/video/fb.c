@@ -13,9 +13,10 @@
 #include <butos/errno.h>
 #include <butos/poll.h>
 
-/* "WIDTHxHEIGHT[xBPP]", or "text" to stay on the VGA text screen (make VIDEO=...) */
+/* "WIDTHxHEIGHT[xBPP]", "auto" for what suits the monitor, or "text" to stay on the VGA text screen
+   (make VIDEO=...) */
 #ifndef VIDEO_DEFAULT
-#define VIDEO_DEFAULT   "1024x768"
+#define VIDEO_DEFAULT   "auto"
 #endif
 
 static struct fb the_fb;
@@ -237,6 +238,60 @@ static int choose_mode(struct fb *fb, const char *s, struct fb_mode *m)
     return m->xres ? 0 : -EINVAL;
 }
 
+/* The native mode of the monitor, else the largest with the same shape: anything else is
+   stretched. -errno if nothing is known, or better than FALLBACK */
+#define FALLBACK    "1024x768"
+static int choose_native(struct fb *fb, struct fb_mode *m)
+{
+    const struct fb_timing *p = &fb->panel;
+    struct fb_mode c;
+
+    memset(m, 0, sizeof(*m));
+    if (p->xres == 0)
+        return -ENODEV;
+    m->xres = p->xres;
+    m->yres = p->yres;
+    if (!fb->ops->find_mode(fb, m))
+        return 0;
+    m->xres = 0;
+    printk("fb0: no mode for the %ux%u of the monitor, only", (unsigned) p->xres, (unsigned) p->yres);
+    for (uint32_t i = 0; !fb->ops->get_mode(fb, i, &c); i++) {
+        uint32_t a = c.xres * p->yres, b = c.yres * p->xres, area = c.xres * c.yres;
+
+        printk(" %ux%ux%u", (unsigned) c.xres, (unsigned) c.yres, (unsigned) c.bpp);
+        if (c.xres > p->xres || c.yres > p->yres || (a > b ? a - b : b - a) > a / 50 || area < 1024 * 768)
+            continue;
+        if (area > m->xres * m->yres || (area == m->xres * m->yres && c.bpp > m->bpp))
+            *m = c;
+    }
+    printk("\n");
+
+    return m->xres ? 0 : -ENODEV;
+}
+
+static int set_first_mode(struct fb *fb)
+{
+    struct fb_mode m;
+
+    if (strcmp(VIDEO_DEFAULT, "auto"))
+        return choose_mode(fb, VIDEO_DEFAULT, &m) || switch_mode(fb, &m);
+    if (!choose_native(fb, &m) && !switch_mode(fb, &m))
+        return 0;
+
+    return choose_mode(fb, FALLBACK, &m) || switch_mode(fb, &m);
+}
+
+/* Timings of the current mode, all 0 if nobody knows */
+static void get_timing(struct fb *fb, struct fb_timing *t)
+{
+    if (fb->accel != NULL && fb->accel->timing != NULL && !fb->accel->timing(fb, t))
+        return;
+    if (fb->panel.xres == fb->mode.xres && fb->panel.yres == fb->mode.yres)
+        *t = fb->panel;
+    else
+        memset(t, 0, sizeof(*t));
+}
+
 static void print_card(const struct pci_func *f, void *arg)
 {
     (void) arg;
@@ -246,7 +301,7 @@ static void print_card(const struct pci_func *f, void *arg)
 void video_init(void)
 {
     struct fb *fb = &the_fb;
-    struct fb_mode m;
+    struct fb_timing t;
 
     /* Even without a driver for it: dmesg says what a real computer has */
     pci_find_class(PCI_CLASS_DISPLAY, PCI_DISPLAY_VGA, print_card, NULL);
@@ -257,16 +312,29 @@ void video_init(void)
     fbcon_load_font();
     if (!bochs_probe(fb) && !vbe_probe(fb))
         return;
-    if (choose_mode(fb, VIDEO_DEFAULT, &m) || switch_mode(fb, &m)) {
+    nv50_probe(fb);
+    /* Without an EDID: the BIOS has already turned on the panel, which has only one size. Not so
+       a monitor in text mode, but its timings have fewer lines */
+    if (fb->panel.xres == 0 && fb->accel != NULL && fb->accel->timing != NULL &&
+        !fb->accel->timing(fb, &t) && t.yres >= 600)
+        fb->panel = t;
+    if (set_first_mode(fb)) {
         printk("fb0: %s: no usable mode\n", fb->name);
         return;
     }
     fb0 = fb;
-    nv50_probe(fb);
     printk("fb0: %s, %ux%u, %u bits per pixel, %u KiB at 0x%08x\n", fb->name, fb->mode.xres, fb->mode.yres,
            fb->mode.bpp, (unsigned) (fb->size >> 10), fb->phys);
+    get_timing(fb, &t);
+    if (fb->panel.xres != 0)
+        printk("fb0: monitor of %ux%u\n", (unsigned) fb->panel.xres, (unsigned) fb->panel.yres);
+    if (t.khz != 0)
+        printk("fb0: timings %ux%u (%ux%u in all), %u kHz: %u Hz\n", (unsigned) t.xres, (unsigned) t.yres,
+               (unsigned) t.xtotal, (unsigned) t.ytotal, (unsigned) t.khz,
+               (unsigned) ((t.khz * 1000 / t.xtotal + t.ytotal / 2) / t.ytotal));
     if (fb->accel != NULL)
-        printk("fb0: %s can draw by itself, \"fbset -a on\" to try it\n", fb->accel->name);
+        printk("fb0: %s can draw by itself%s\n", fb->accel->name,
+               fb->accel_tested ? "" : ", \"fbset -a on\" to try it");
 }
 
 /* ---- /dev/fb0 ---- */
@@ -364,6 +432,19 @@ static int pan(uint32_t xoffset, uint32_t yoffset)
     return err;
 }
 
+/* Of a panel that stretches the image they don't match the mode: only the totals count */
+static void add_timing(struct fb_var_screeninfo *v)
+{
+    struct fb_timing t;
+
+    get_timing(fb0, &t);
+    if (t.khz == 0 || t.xtotal < v->xres || t.ytotal < v->yres)
+        return;
+    v->pixclock = 1000000000 / t.khz;
+    v->right_margin = t.xtotal - v->xres;
+    v->lower_margin = t.ytotal - v->yres;
+}
+
 static int put_var(struct fb_var_screeninfo *v)
 {
     struct fb_mode m;
@@ -444,6 +525,7 @@ static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
     switch (request) {
     case FBIOGET_VSCREENINFO:
         get_var(&fb0->mode, fb0->yoffset, &var);
+        add_timing(&var);
         return copy_to_user(user, &var, sizeof(var)) ? -EFAULT : 0;
     case FBIOGET_FSCREENINFO:
         get_fix(&fix);
@@ -454,6 +536,7 @@ static int fb_ioctl(struct file *f, unsigned long request, unsigned long arg)
         err = put_var(&var);
         if (err)
             return err;
+        add_timing(&var);
         return copy_to_user(user, &var, sizeof(var)) ? -EFAULT : 0;
     case FBIOPAN_DISPLAY:
         if (copy_from_user(&var, user, sizeof(var)))

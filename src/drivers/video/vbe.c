@@ -17,6 +17,8 @@
 #define VBE_GET_INFO        0x4F00
 #define VBE_GET_MODE_INFO   0x4F01
 #define VBE_SET_MODE        0x4F02
+#define VBE_DDC             0x4F15
+#define VBE_DDC_READ_EDID   1
 #define VBE_OK              0x004F
 #define VBE_USE_LFB         0x4000
 
@@ -193,6 +195,29 @@ static const struct fb_ops vbe_ops = {
     .set_mode = vbe_set_mode,
 };
 
+/* The preferred timings of the monitor, from its EDID (VESA E-EDID 1.3, block 0) */
+static void read_edid(struct fb_timing *t)
+{
+    static const uint8_t header[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    const uint8_t *edid = bios_buffer(), *d = edid + 54;
+    struct bios_regs r = { .eax = VBE_DDC, .ebx = VBE_DDC_READ_EDID };
+    uint8_t sum = 0;
+
+    memset(bios_buffer(), 0, 128);
+    if (vbe_call(&r) || memcmp(edid, header, sizeof(header)))
+        return;
+    for (int i = 0; i < 128; i++)
+        sum = (uint8_t) (sum + edid[i]);
+    /* The first detailed timing; not one that is interlaced */
+    if (sum != 0 || (d[0] | d[1]) == 0 || (d[17] & 0x80))
+        return;
+    t->khz = (d[0] | (uint32_t) d[1] << 8) * 10;
+    t->xres = d[2] | (d[4] & 0xF0u) << 4;
+    t->xtotal = t->xres + (d[3] | (d[4] & 0x0Fu) << 8);
+    t->yres = d[5] | (d[7] & 0xF0u) << 4;
+    t->ytotal = t->yres + (d[6] | (d[7] & 0x0Fu) << 8);
+}
+
 int vbe_probe(struct fb *fb)
 {
     /* The list may be in the buffer, which the next calls overwrite */
@@ -224,6 +249,7 @@ int vbe_probe(struct fb *fb)
         return 0;
     }
 
+    read_edid(&fb->panel);
     fb->name = "vesa";
     fb->ops = &vbe_ops;
     fb->phys = phys;

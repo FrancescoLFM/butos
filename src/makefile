@@ -26,8 +26,8 @@ endif
 CFLAGS += -DKEYMAP_DEFAULT='"$(KEYMAP)"'
 
 # Video mode at boot, WIDTHxHEIGHT[xBPP] (src/drivers/video/), changed at runtime by fbset.
-# "text": the VGA text screen, no frame buffer
-VIDEO ?= 1024x768
+# "auto": that of the monitor, if it is known. "text": the VGA text screen, no frame buffer
+VIDEO ?= auto
 CFLAGS += -DVIDEO_DEFAULT='"$(VIDEO)"'
 
 LDSCRIPT = butos.ld

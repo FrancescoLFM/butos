@@ -31,6 +31,13 @@ struct fb_mode {
 
 struct fb;
 
+/* What goes to the monitor */
+struct fb_timing {
+    uint32_t khz;                   /* pixels per millisecond */
+    uint32_t xres, yres;            /* 0: not known */
+    uint32_t xtotal, ytotal;        /* with the blanking */
+};
+
 struct fb_ops {
     /* The index-th mode (complete), -EINVAL past the last one */
     int (*get_mode)(struct fb *fb, uint32_t index, struct fb_mode *m);
@@ -58,6 +65,9 @@ struct fb_accel {
     /* From the shadow to the screen, only if start has set uploads. Doesn't wait for the end, the
        other operations and stop do */
     int (*upload)(struct fb *fb, const struct fb_rect *rects, size_t n);
+    /* The current timings, also when it isn't started. A flat panel has always its own, whatever
+       the mode. -errno if they make no sense */
+    int (*timing)(struct fb *fb, struct fb_timing *t);
 };
 
 struct fb {
@@ -65,6 +75,7 @@ struct fb {
     const struct fb_ops *ops;
     const struct fb_accel *accel;   /* NULL: only the processor draws */
     int accel_on;
+    struct fb_timing panel;         /* the native ones of the monitor */
     int accel_tested;               /* on a real card: may be started at every boot */
     int uploads;
     /* The screen in ordinary memory, for programs (FB_SHADOW_OFFSET): same layout. NULL until a

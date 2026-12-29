@@ -20,8 +20,8 @@
 ## Desktop (Xfce, vedi doc/xfce.md)
 - login grafico, avvio del desktop all'accensione
 - blocco dello schermo anche per root, un browser con JavaScript moderno, `zip`/`unzip`
-- cambio di risoluzione con X avviato (RandR)
-- accelerazione: provare su una scheda vera le copie dalla memoria di `nv50.c` (`fbset -a test`, `doc/video.md`), poi accenderlo all'avvio (`accel_tested`), altre famiglie (Radeon, Intel, virtio-gpu)
+- cambio di risoluzione con X avviato (RandR); modalità che il BIOS non ha, scritte dal driver della scheda
+- accelerazione: altre famiglie (Radeon, Intel, virtio-gpu)
 - audio, dischi rimovibili
 
 ## Kernel

@@ -105,7 +105,9 @@ struct fb_var_screeninfo {
     unsigned int height;            /* mm, unknown: 0xFFFFFFFF */
     unsigned int width;
     unsigned int accel_flags;
-    unsigned int pixclock;          /* timings: not used, always 0 */
+    /* Timings, to know the refresh rate: they can't be set. The clock is in picoseconds, 0 if it
+       isn't known */
+    unsigned int pixclock;
     unsigned int left_margin;
     unsigned int right_margin;
     unsigned int upper_margin;

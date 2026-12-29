@@ -28,6 +28,7 @@
 #include <mm/vmm.h>
 #include <mm/pmm.h>
 #include <libs/print.h>
+#include <libs/string.h>
 #include <butos/errno.h>
 
 #define VENDOR_NVIDIA       0x10DE
@@ -70,6 +71,12 @@
 #define PGRAPH_TRAP_ADDRESS 0x400704
 #define PGRAPH_TRAP_VALUE   0x400708
 #define PGRAPH_M2MF_TRAP    0x406800
+/* Of each of the two outputs of the screen (heads), what is in use now: y in the high half */
+#define HEAD(n, reg)        (0x610000 + (n) * 0x540 + (reg) + 4)
+#define HEAD_CLOCK          0xAD0       /* kHz */
+#define HEAD_BLANK_END      0xAE8
+#define HEAD_BLANK_START    0xAF0
+#define HEAD_TOTAL          0xAF8
 #define PRAMIN              0x700000
 #define USER(n)             (0xC00000 + (n) * 0x2000)
 #define USER_IB_GET         0x88
@@ -982,6 +989,29 @@ static int nv50_upload(struct fb *fb, const struct fb_rect *rects, size_t n)
     return err;
 }
 
+static int nv50_timing(struct fb *fb, struct fb_timing *t)
+{
+    (void) fb;
+    for (int head = 0; head < 2; head++) {
+        uint32_t end = rd(HEAD(head, HEAD_BLANK_END)), start = rd(HEAD(head, HEAD_BLANK_START));
+        uint32_t total = rd(HEAD(head, HEAD_TOTAL)), hz;
+
+        t->khz = rd(HEAD(head, HEAD_CLOCK)) & 0x3FFFFF;
+        t->xres = (start & 0xFFFF) - (end & 0xFFFF);
+        t->yres = (start >> 16) - (end >> 16);
+        t->xtotal = total & 0xFFFF;
+        t->ytotal = total >> 16;
+        if (t->xres < 640 || t->xres >= t->xtotal || t->yres < 400 || t->yres >= t->ytotal)
+            continue;
+        hz = t->khz * 1000 / t->xtotal / t->ytotal;
+        if (hz >= 20 && hz <= 250)
+            return 0;
+    }
+    memset(t, 0, sizeof(*t));
+
+    return -ENODEV;
+}
+
 static const struct fb_accel nv50_accel = {
     .name = "nv50",
     .start = nv50_start,
@@ -989,6 +1019,7 @@ static const struct fb_accel nv50_accel = {
     .fill = nv50_fill,
     .copy = nv50_copy,
     .upload = nv50_upload,
+    .timing = nv50_timing,
 };
 
 static void attach(const struct pci_func *f, void *arg)
@@ -1020,9 +1051,9 @@ static void attach(const struct pci_func *f, void *arg)
     }
     card.chipset = chipset;
     function = *f;
-    /* None: A5 (ThinkPad W510) fills and copies, but its uploads have not been seen yet, and a
-       card that gets stuck in /etc/rc leaves a computer that doesn't start */
-    fb->accel_tested = 0;
+    /* The one of the ThinkPad W510. Others may work as well, but nobody has seen it, and a card
+       that gets stuck in /etc/rc leaves a computer that doesn't start */
+    fb->accel_tested = chipset == 0xA5;
     /* Whether the screen is on this card is only known by start, which looks for it */
     fb->accel = &nv50_accel;
 }

@@ -50,6 +50,12 @@ static void show(const char *device)
            fix.smem_start, fix.line_length, var.yres_virtual);
     printf("    pixel    red %u/%u, green %u/%u, blue %u/%u (bits/offset)\n", var.red.length, var.red.offset,
            var.green.length, var.green.offset, var.blue.length, var.blue.offset);
+    if (var.pixclock != 0) {
+        double total = (double) (var.xres + var.left_margin + var.right_margin + var.hsync_len) *
+                       (var.yres + var.upper_margin + var.lower_margin + var.vsync_len);
+
+        printf("    refresh  %.2f Hz\n", 1e12 / var.pixclock / total);
+    }
     printf("    drawing  %s\n", fix.accel == FB_ACCEL_NONE ? "processor" : "card");
 }
 
@@ -260,6 +266,9 @@ static double speed(int fd, int what)
     return n * (double) var.xres * (var.yres - (what ? 16 : 0)) / t / 1e6;
 }
 
+/* For who can only take a picture of the screen */
+static char first_wrong[80];
+
 /* The shadow, NULL if there isn't */
 static unsigned char *map_shadow(int fd)
 {
@@ -277,6 +286,22 @@ static void upload(int fd, unsigned x, unsigned y, unsigned w, unsigned h)
         err(1, "upload");
 }
 
+/* A copy waits for them. Of the last pixel, that nobody checks: the card may change the byte of
+   a pixel that isn't a color */
+static void wait_uploads(int fd)
+{
+    copy(fd, var.xres - 1, var.yres - 1, var.xres - 1, var.yres - 1, 1, 1);
+}
+
+/* The clock goes on by 10 ms at a time, too much for a single call */
+static unsigned long long cycles(void)
+{
+    unsigned low, high;
+
+    __asm__ __volatile__ ("rdtsc" : "=a" (low), "=d" (high));
+    return (unsigned long long) high << 32 | low;
+}
+
 /* The whole shadow, then a part of it that has changed meanwhile */
 static unsigned check_upload(int fd, unsigned char *shadow)
 {
@@ -290,15 +315,18 @@ static unsigned check_upload(int fd, unsigned char *shadow)
             upload(fd, 0, 0, var.xres, var.yres);
         else
             upload(fd, X, Y, W, H);
-        /* Waits for it */
-        copy(fd, 0, 0, 0, 0, 1, 1);
+        wait_uploads(fd);
         for (unsigned y = 0; y < H + 40; y++)
             for (unsigned x = 0; x < (W + 40) * bytes; x++) {
                 unsigned i = y * fix.line_length + x;
                 int in = turn == 0 || (x >= X * bytes && x < (X + W) * bytes && y >= Y && y < Y + H);
 
                 /* What was there before is that of the other turn */
-                wrong += mem[i] != (unsigned char) (shadow[i] - (in ? 0 : 85));
+                unsigned char want = (unsigned char) (shadow[i] - (in ? 0 : 85));
+
+                if (mem[i] != want && wrong++ == 0)
+                    snprintf(first_wrong, sizeof(first_wrong), "upload %u: byte %u of line %u is %02x, not %02x",
+                             turn, x, y, mem[i], want);
             }
     }
 
@@ -307,6 +335,7 @@ static unsigned check_upload(int fd, unsigned char *shadow)
 
 static void test_upload(int fd, unsigned char *shadow, double *speed, double *busy)
 {
+    unsigned long long first = cycles(), before, sum = 0;
     double start = now(), t;
     unsigned n = 0;
 
@@ -315,19 +344,20 @@ static void test_upload(int fd, unsigned char *shadow, double *speed, double *bu
         n++;
         t = now() - start;
     } while (t < 1);
-    copy(fd, 0, 0, 0, 0, 1, 1);
     *speed = n * (double) var.xres * var.yres / t / 1e6;
+    /* Cycles in a microsecond */
+    t = (double) (cycles() - first) / t / 1e6;
+    wait_uploads(fd);
 
     /* When the card has nothing else to do, how long the program has to wait */
-    *busy = 0;
     for (unsigned i = 0; i < 50; i++) {
         memset(shadow, (int) i * 5, fix.line_length * var.yres);
-        start = now();
+        before = cycles();
         upload(fd, 0, 0, var.xres, var.yres);
-        *busy += now() - start;
-        copy(fd, 0, 0, 0, 0, 1, 1);
+        sum += cycles() - before;
+        wait_uploads(fd);
     }
-    *busy *= 1e6 / 50;
+    *busy = (double) sum / 50 / t;
 }
 
 static void accel(int fd, const char *what)
@@ -378,6 +408,8 @@ static void accel(int fd, const char *what)
                uploads, busy);
     else
         printf("no upload from memory\n");
+    if (first_wrong[0])
+        printf("%s\n", first_wrong);
     if (wrong != 0)
         exit(1);
 }

@@ -26,11 +26,18 @@ CP437) is also asked to the BIOS, whatever the driver.
 
 ## Choosing the mode
 
-* At boot: `make -C src clean && make VIDEO=1280x800` (or `1280x800x16`; default
-  `1024x768`). If the card doesn't have it, the largest one that isn't larger.
-  `VIDEO=text` never leaves the VGA text screen.
+* At boot: that of the monitor, if it is known: from its EDID, which `vbe.c` asks the BIOS for, or
+  from the timings that an NVIDIA card is sending to it (`nv50.c`). If the BIOS has no such mode, the
+  largest of the same shape, and `dmesg` lists those there are. Else, and in QEMU with
+  `-vga std`, `1024x768`.
+* Always the same at boot: `make -C src clean && make VIDEO=1280x800` (or `1280x800x16`). If the
+  card doesn't have it, the largest one that isn't larger. `VIDEO=text` never leaves the VGA text
+  screen.
 * Running: `fbset` (current mode), `fbset -l` (list), `fbset 800x600`, `fbset -t`
   (test card). The console follows: new size, SIGWINCH to the foreground group.
+* The refresh rate is that of the BIOS: `fbset` shows it if it is known (`pixclock` and margins
+  of `FBIOGET_VSCREENINFO`), and so does the X server. It can't be changed; the panel of a laptop has only
+  one anyway.
 * Card of the virtual machine: `make run VGA=cirrus`; also for the tests, `VGA=cirrus make test`.
 
 The serial line mirrors the console, whose size is that of the screen: for full-screen
@@ -44,8 +51,7 @@ copying rectangles. The console scrolls with them, and programs have `FBIO_FILLR
 `FBIO_COPYAREA`, which the processor does when the card can't.
 
 A card that gets stuck may take the machine with it, so `/etc/rc` only turns on those the driver
-has already worked on (`fbset -a auto`, `accel_tested` in `struct fb`): none for now, until the
-uploads below have been tried. By hand, as root:
+has already worked on (`fbset -a auto`, `accel_tested` in `struct fb`): chip A5. By hand, as root:
 
     fbset -a off
     fbset -a test       # the processor: wrong pixels and speed
@@ -73,10 +79,10 @@ in the chipset), and needs 128 MiB of video memory and 15, 16 or 32 bits per pix
 for the Quadro FX 880M (GT216, chip A5) of the ThinkPad W510, the only card it has run on: no wrong
 pixels, and at 1024x768 with 32 bits it fills 2052 and copies 812 million pixels per second (the
 processor 526 and 1: it has to read the screen back). QEMU
-emulates none of these cards. `dmesg` tells which card a computer has (`video: card 10de:0a3c`).
+emulates none of these cards. `lspci` tells which card a computer has.
 
-Uploads have not run on a real card yet, only on a model of it in software. When the card starts
-they have a test of their own, and if it fails the rest works without them.
+On the W510 the card fetches 1289 million pixels per second, and the processor would copy 529. When
+the card starts, uploads have a test of their own, and if it fails the rest works without them.
 
 ## Programs that draw
 
