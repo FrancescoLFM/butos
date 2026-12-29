@@ -195,27 +195,15 @@ static const struct fb_ops vbe_ops = {
     .set_mode = vbe_set_mode,
 };
 
-/* The preferred timings of the monitor, from its EDID (VESA E-EDID 1.3, block 0) */
 static void read_edid(struct fb_timing *t)
 {
-    static const uint8_t header[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
-    const uint8_t *edid = bios_buffer(), *d = edid + 54;
     struct bios_regs r = { .eax = VBE_DDC, .ebx = VBE_DDC_READ_EDID };
-    uint8_t sum = 0;
 
-    memset(bios_buffer(), 0, 128);
-    if (vbe_call(&r) || memcmp(edid, header, sizeof(header)))
-        return;
-    for (int i = 0; i < 128; i++)
-        sum = (uint8_t) (sum + edid[i]);
-    /* The first detailed timing; not one that is interlaced */
-    if (sum != 0 || (d[0] | d[1]) == 0 || (d[17] & 0x80))
-        return;
-    t->khz = (d[0] | (uint32_t) d[1] << 8) * 10;
-    t->xres = d[2] | (d[4] & 0xF0u) << 4;
-    t->xtotal = t->xres + (d[3] | (d[4] & 0x0Fu) << 8);
-    t->yres = d[5] | (d[7] & 0xF0u) << 4;
-    t->ytotal = t->yres + (d[6] | (d[7] & 0x0Fu) << 8);
+    memset(bios_buffer(), 0, FB_EDID_SIZE);
+    if (vbe_call(&r))
+        printk("vbe: the BIOS doesn't read the EDID (0x%04x)\n", (unsigned) (r.eax & 0xFFFF));
+    else if (fb_parse_edid(bios_buffer(), t))
+        printk("vbe: the BIOS gave no usable EDID\n");
 }
 
 int vbe_probe(struct fb *fb)

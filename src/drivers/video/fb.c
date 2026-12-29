@@ -46,6 +46,29 @@ void fb_set_channels(struct fb_mode *m)
     m->transp = (struct fb_bitfield) { 0, 0, 0 };
 }
 
+/* VESA E-EDID 1.3 */
+int fb_parse_edid(const uint8_t *edid, struct fb_timing *t)
+{
+    static const uint8_t header[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    const uint8_t *d = edid + 54;
+    uint8_t sum = 0;
+
+    if (memcmp(edid, header, sizeof(header)))
+        return -EINVAL;
+    for (int i = 0; i < FB_EDID_SIZE; i++)
+        sum = (uint8_t) (sum + edid[i]);
+    /* The first detailed timing; not one that is interlaced */
+    if (sum != 0 || (d[0] | d[1]) == 0 || (d[17] & 0x80))
+        return -EINVAL;
+    t->khz = (d[0] | (uint32_t) d[1] << 8) * 10;
+    t->xres = d[2] | (d[4] & 0xF0u) << 4;
+    t->xtotal = t->xres + (d[3] | (d[4] & 0x0Fu) << 8);
+    t->yres = d[5] | (d[7] & 0xF0u) << 4;
+    t->ytotal = t->yres + (d[6] | (d[7] & 0x0Fu) << 8);
+
+    return 0;
+}
+
 /* ---- drawing ---- */
 
 /* No more than the largest screen needs, and not on a small computer */

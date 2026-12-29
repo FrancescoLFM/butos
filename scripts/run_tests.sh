@@ -60,6 +60,10 @@ if command -v mke2fs > /dev/null; then
     python3 scripts/addpart.py "$IMG" 4 0x83 build/part.img || exit 1
 fi
 
+# A monitor whose size is not that of any default: the kernel has to start in it
+res=
+[ "$VGA" = std ] && res="-global VGA.xres=1440 -global VGA.yres=900"
+
 status=0
 boot=1
 : > "$LOG"
@@ -82,7 +86,7 @@ while [ $boot -le "$BOOTS" ]; do
     [ $boot -eq 2 ] && usb="-device qemu-xhci,id=usb -device usb-hub,bus=usb.0,port=1
         -device usb-kbd,bus=usb.0,port=1.1 -device usb-mouse,bus=usb.0,port=1.2"
     # shellcheck disable=SC2086
-    input_events 2>/dev/null | exec qemu-system-x86_64 -monitor stdio -cpu qemu64,+rdrand -display none -vga "$VGA" -serial "file:$out" -no-reboot \
+    input_events 2>/dev/null | exec qemu-system-x86_64 -monitor stdio -cpu qemu64,+rdrand -display none -vga "$VGA" $res -serial "file:$out" -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -drive id=disk,file="$IMG",format=raw,if=none,cache=unsafe $disk -m 512M \
         -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:cat" -device e1000,netdev=n0 $usb > /dev/null &
@@ -104,6 +108,10 @@ while [ $boot -le "$BOOTS" ]; do
         status=1
         echo "--- boot $boot: no 'ALL TESTS PASSED', last lines: ---"
         tr -d '\r' < "$out" | tail -n 30
+    fi
+    if [ -n "$res" ] && ! grep -q '^fb0: bochs, 1440x900,' "$out"; then
+        status=1
+        echo "--- boot $boot: the screen isn't that of the monitor, 1440x900 ---"
     fi
     boot=$((boot + 1))
 done

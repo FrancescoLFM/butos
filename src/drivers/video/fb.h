@@ -108,6 +108,11 @@ void fb_upload(struct fb *fb, const struct fb_rect *rects, size_t n);
 /* Channels of 16 (5-6-5), 15, 24 and 32 bits per pixel, blue lowest */
 void fb_set_channels(struct fb_mode *m);
 
+/* The preferred timings of a monitor from block 0 of its EDID, -EINVAL (and t as it was) if it makes
+   no sense */
+#define FB_EDID_SIZE    128
+int fb_parse_edid(const uint8_t *edid, struct fb_timing *t);
+
 /* Drivers: whether they found their card, filling fb but for mode */
 int bochs_probe(struct fb *fb);
 int vbe_probe(struct fb *fb);

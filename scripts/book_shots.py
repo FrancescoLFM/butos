@@ -63,6 +63,7 @@ class Machine:
                        check=True, stdout=subprocess.DEVNULL)
         self.process = subprocess.Popen(
             ["qemu-system-x86_64", "-cpu", "qemu64,+rdrand", "-display", "none", "-vga", "std", "-m", "1G",
+             "-global", "VGA.xres=1024", "-global", "VGA.yres=768",
              "-no-reboot", "-serial", "file:" + self.log, "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
              "-device", "piix3-ide,id=ide", "-drive", "id=disk,format=raw,if=none,file=" + img,
              "-device", "ide-hd,drive=disk,bus=ide.0", "-device", "qemu-xhci", "-device", "usb-tablet",

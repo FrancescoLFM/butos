@@ -60,6 +60,7 @@ Override the toolchain prefix with `make CROSS=<prefix>` (see `toolchain.mk`).
 > make            # bootloader, kernel, libc, userland, tcc -> qemu/vhdd.img
 > make run        # boot in QEMU (console also on the terminal through -serial stdio)
                   # make run FWD="tcp:127.0.0.1:8080-:80" forwards port 8080 of the host to port 80
+                  # make run RES=1920x1080 chooses the size of the screen, FULL=1 is full screen
                   # make run USB=xhci adds a USB keyboard and tablet
 > make vnc        # same, with a VNC display
 > make test       # headless test suite: boots twice, checks the results and runs fsck

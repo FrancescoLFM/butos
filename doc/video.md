@@ -26,10 +26,12 @@ CP437) is also asked to the BIOS, whatever the driver.
 
 ## Choosing the mode
 
-* At boot: that of the monitor, if it is known: from its EDID, which `vbe.c` asks the BIOS for, or
-  from the timings that an NVIDIA card is sending to it (`nv50.c`). If the BIOS has no such mode, the
-  largest of the same shape, and `dmesg` lists those there are. Else, and in QEMU with
-  `-vga std`, `1024x768`.
+* At boot: that of the monitor, if it is known: from its EDID, which `vbe.c` asks the BIOS for
+  and `bga.c` finds in the registers of the card, or from the timings that an NVIDIA card is
+  sending to it (`nv50.c`). If the BIOS has no such mode, the largest of the same shape, and `dmesg`
+  lists those there are. Else `1024x768`.
+* In QEMU the monitor is 1280x800, or `make run RES=1920x1080` (only with `-vga std`).
+  `make run FULL=1` opens it full screen, at the resolution of the host's screen.
 * Always the same at boot: `make -C src clean && make VIDEO=1280x800` (or `1280x800x16`). If the
   card doesn't have it, the largest one that isn't larger. `VIDEO=text` never leaves the VGA text
   screen.
